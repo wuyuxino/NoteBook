@@ -1,4 +1,4 @@
-# NoteBook（原 LocalNote）
+# NoteBook
 
 > 界面上的产品名已改为 **NoteBook**（左上角品牌 + 欢迎页 + 窗口默认标题），图标换成了 `public/logo.svg`（矢量）+ `app.ico`（多尺寸）。
 > 目录名、`LocalNote.exe`、`localnote.*` 这些 localStorage 键名保持原样，免得搬动文件和丢设置。
