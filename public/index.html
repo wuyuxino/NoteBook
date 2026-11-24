@@ -27,6 +27,9 @@
       <input id="search" type="text" placeholder="搜索标题或内容…（Enter 全文搜索）" autocomplete="off" spellcheck="false">
       <div id="search-panel" class="search-panel" hidden></div>
     </div>
+    <div id="tag-panel" class="tag-panel" hidden>
+      <div id="tag-list" class="tag-list"></div>
+    </div>
     <div class="list-wrap">
       <div id="note-list" class="note-list tree"></div>
       <div id="list-empty" class="list-empty" hidden>没有匹配的笔记</div>
@@ -42,6 +45,11 @@
           </svg>
         </button>
         <button id="btn-outline" class="icon-btn" title="大纲">☰</button>
+        <button id="btn-backlink" class="icon-btn" title="反向链接（谁引用了这篇）">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>
+          </svg>
+        </button>
         <button id="btn-history" class="icon-btn" title="这一篇的历史版本">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
             <path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/>
@@ -53,7 +61,7 @@
           </svg>
         </button>
         <button id="btn-trash" class="icon-btn" title="回收站">♻</button>
-        <button id="btn-theme" class="icon-btn" title="切换深浅色">◐</button>
+        <button id="btn-theme" class="icon-btn" title="切换主题（深 / 浅 / 暖纸）">◐</button>
       </div>
     </div>
   </aside>
@@ -171,7 +179,7 @@
   <div id="drawer-body" class="drawer-body"></div>
 </aside>
 
-<input type="file" id="file-input" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" hidden>
+<input type="file" id="file-input" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml,video/mp4,video/webm,video/quicktime,video/x-matroska,audio/mpeg,audio/mp4,audio/ogg,audio/wav,application/pdf,application/zip,.7z,.rar,.gz,.tar" hidden>
 
 <div id="folder-menu" class="menu folder-menu" hidden>
   <button type="button" data-folder="rename">重命名分类</button>

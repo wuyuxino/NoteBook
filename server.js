@@ -13,6 +13,7 @@ const http = require('http');
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const crypto = require('crypto');
 const { exec } = require('child_process');
 
 const ROOT = __dirname;
@@ -20,6 +21,7 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 const NOTES_DIR = path.join(ROOT, 'notes');
 const TRASH_DIR = path.join(NOTES_DIR, '.trash');
 const ASSETS_DIR = path.join(NOTES_DIR, 'assets');
+const ORDER_FILE = path.join(NOTES_DIR, '.order.json');
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.PORT) || 5173;
 
@@ -28,14 +30,100 @@ fs.mkdirSync(TRASH_DIR, { recursive: true });
 fs.mkdirSync(ASSETS_DIR, { recursive: true });
 
 // 允许粘贴上传的图片类型
-const IMAGE_TYPES = {
+const ASSET_TYPES = {
+  // 图片
   'image/png': '.png',
   'image/jpeg': '.jpg',
   'image/gif': '.gif',
   'image/webp': '.webp',
   'image/bmp': '.bmp',
+  'image/svg+xml': '.svg',
+  // 视频
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/quicktime': '.mov',
+  'video/x-matroska': '.mkv',
+  'video/ogg': '.ogv',
+  // 音频
+  'audio/mpeg': '.mp3',
+  'audio/mp4': '.m4a',
+  'audio/ogg': '.ogg',
+  'audio/wav': '.wav',
+  'audio/x-wav': '.wav',
+  'audio/webm': '.webm',
+  // 文档 / 压缩包
+  'application/pdf': '.pdf',
+  'application/zip': '.zip',
+  'application/x-zip-compressed': '.zip',
+  'application/x-7z-compressed': '.7z',
+  'application/x-rar-compressed': '.rar',
+  'application/vnd.rar': '.rar',
+  'application/gzip': '.gz',
+  'application/x-tar': '.tar',
 };
-const MAX_ASSET_BYTES = 25 * 1024 * 1024;
+const MAX_ASSET_BYTES = 200 * 1024 * 1024;
+
+/* 扩展名 → 扩展名（用于 Content-Type 缺失时按文件名兜底放行） */
+const ASSET_TYPES_EXT = {};
+for (const ext of new Set(Object.values(ASSET_TYPES))) ASSET_TYPES_EXT[ext] = ext;
+
+function extFromFileName(name) {
+  const e = path.extname(String(name || '')).toLowerCase();
+  return ASSET_TYPES_EXT[e] || null;
+}
+
+/* ------------------------------------------------------------------ *
+ * 文件头（magic number）校验：防止把可执行文件 / 脚本改后缀混进 assets。
+ * 按扩展名对应规则嗅探前若干字节，头与类型不符即拒绝。
+ * ------------------------------------------------------------------ */
+function startsWithBytes(buf, hex) {
+  const bytes = hex.split(' ').map((h) => parseInt(h, 16));
+  if (buf.length < bytes.length) return false;
+  return bytes.every((b, i) => buf[i] === b);
+}
+
+function sniffAsset(ext, buf) {
+  switch (ext) {
+    case '.png': return startsWithBytes(buf, '89 50 4E 47 0D 0A 1A 0A');
+    case '.jpg':
+    case '.jpeg': return startsWithBytes(buf, 'FF D8 FF');
+    case '.gif': return startsWithBytes(buf, '47 49 46 38'); // GIF8a / GIF89a
+    case '.bmp': return startsWithBytes(buf, '42 4D');
+    case '.svg': {
+      // SVG 是文本，嗅探 <svg 标签（容忍前导 BOM / 空白 / xml 声明）
+      const head = buf.toString('utf8', 0, 512).trimStart();
+      return /^<\?xml[\s\S]*?<svg|^<svg/i.test(head);
+    }
+    case '.webp': {
+      // 图片 WebP = RIFF....WEBP；音视频 WebM = EBML 头，同一扩展名两种容器都放行
+      const riff = buf.length >= 12 && startsWithBytes(buf, '52 49 46 46') && buf.toString('ascii', 8, 12) === 'WEBP';
+      const ebml = startsWithBytes(buf, '1A 45 DF A3');
+      return riff || ebml;
+    }
+    case '.mp4':
+    case '.mov':
+    case '.m4a': return buf.length >= 12 && startsWithBytes(buf, '00 00 00') && buf.toString('ascii', 4, 8) === 'ftyp';
+    case '.mkv': return startsWithBytes(buf, '1A 45 DF A3');
+    case '.ogv':
+    case '.ogg': return startsWithBytes(buf, '4F 67 67 53'); // OggS
+    case '.mp3': {
+      if (startsWithBytes(buf, '49 44 33')) return true;      // ID3 标签
+      return startsWithBytes(buf, 'FF FB') || startsWithBytes(buf, 'FF F3') || startsWithBytes(buf, 'FF F2');
+    }
+    case '.wav': return buf.length >= 12 && startsWithBytes(buf, '52 49 46 46') && buf.toString('ascii', 8, 12) === 'WAVE';
+    case '.pdf': return startsWithBytes(buf, '25 50 44 46');   // %PDF
+    case '.zip': return startsWithBytes(buf, '50 4B 03 04') || startsWithBytes(buf, '50 4B 05 06') || startsWithBytes(buf, '50 4B 07 08');
+    case '.7z': return startsWithBytes(buf, '37 7A BC AF 27 1C');
+    case '.rar': return startsWithBytes(buf, '52 61 72 21');
+    case '.gz': return startsWithBytes(buf, '1F 8B');
+    case '.tar': {
+      // ustar 魔数在偏移 257；过短的包可能没有，放宽不拦
+      if (buf.length < 262) return true;
+      return buf.toString('ascii', 257, 262) === 'ustar';
+    }
+    default: return false;
+  }
+}
 
 const LOG_DIR = path.join(ROOT, 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'server.log');
@@ -67,6 +155,25 @@ const MIME = {
   '.bmp': 'image/bmp',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
+  // 视频
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
+  '.ogv': 'video/ogg',
+  // 音频
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav',
+  '.oga': 'audio/ogg',
+  // 文档 / 压缩包
+  '.pdf': 'application/pdf',
+  '.zip': 'application/zip',
+  '.7z': 'application/x-7z-compressed',
+  '.rar': 'application/vnd.rar',
+  '.gz': 'application/gzip',
+  '.tar': 'application/x-tar',
 };
 
 /* ------------------------------------------------------------------ *
@@ -136,6 +243,112 @@ function makePreview(content) {
     .slice(0, 90);
 }
 
+/**
+ * 从正文提取 #标签。
+ * - 先剔除代码块 / 行内代码，避免把代码里的 # 当成标签；
+ * - 行首 `# 标题` 的井号是标题，不计；标签前必须是空白或行首，
+ *   避免 URL fragment、`abc#tag` 这类被误抓；
+ * - 标签字符：中文、字母、数字、下划线、连字符、斜杠（分层 #工作/项目）；
+ * - 大小写归一去重，保留首次出现的原样写法。
+ */
+const TAG_RE = /(^|\s)#([^\s#.,;:，。、：；！!?？()（）\[\]{}"'`<>|]+)/g;
+
+function extractTags(content) {
+  const text = String(content || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`]*`/g, ' ');
+  const tags = [];
+  const seen = new Set();
+  let m;
+  TAG_RE.lastIndex = 0;
+  while ((m = TAG_RE.exec(text))) {
+    let tag = String(m[2] || '').trim().replace(/[\/\-_]+$/, '');
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tags.push(tag);
+  }
+  return tags;
+}
+
+/* ------------------------------------------------------------------ *
+ * 笔记索引缓存：以 mtimeMs + 字节数为指纹，未变的文件复用预览 / 正文，
+ * 避免列表、全文搜索、待办汇总每篇都全量读盘；外部程序改动会改变指纹，
+ * 下次 stat 比对不一致即自动重建该条目。
+ * ------------------------------------------------------------------ */
+const noteCache = new Map();
+
+function cacheKey(stat) { return `${stat.mtimeMs}|${stat.size}`; }
+
+/* ------------------------------------------------------------------ *
+ *  全文搜索倒排索引：字符 bigram（单字退化为 unigram）→ 文档集合。
+ *  索引只负责召回候选，命中次数 / 上下文片段仍在候选上用既有
+ *  子串匹配精确计算，结果口径与逐篇扫描一致；索引与笔记缓存同生命周期，
+ *  写盘 / 删除 / 改名 / 移动 / 恢复时同步失效。
+ * ------------------------------------------------------------------ */
+const inverted = new Map();   // gram -> Set<noteId>
+const docIndex = new Map();   // noteId -> Set<gram>
+
+function normalizeIndexText(text) {
+  return String(text || '').toLowerCase().replace(/\s+/g, '');
+}
+
+function gramsOf(text) {
+  const s = normalizeIndexText(text);
+  const set = new Set();
+  if (!s) return set;
+  if (s.length === 1) { set.add(s); return set; }
+  for (let i = 0; i < s.length - 1; i += 1) set.add(s.slice(i, i + 2));
+  return set;
+}
+
+function removeDocFromIndex(id) {
+  const grams = docIndex.get(id);
+  if (!grams) return;
+  for (const g of grams) {
+    const set = inverted.get(g);
+    if (set) {
+      set.delete(id);
+      if (!set.size) inverted.delete(g);
+    }
+  }
+  docIndex.delete(id);
+}
+
+function indexDoc(id, content) {
+  removeDocFromIndex(id);
+  const grams = gramsOf(content);
+  docIndex.set(id, grams);
+  for (const g of grams) {
+    let set = inverted.get(g);
+    if (!set) { set = new Set(); inverted.set(g, set); }
+    set.add(id);
+  }
+}
+
+async function getCachedNote(id, full) {
+  const stat = await fsp.stat(full);
+  const key = cacheKey(stat);
+  const hit = noteCache.get(id);
+  if (hit && hit.key === key) return hit;
+  const content = await fsp.readFile(full, 'utf8');
+  const entry = {
+    key,
+    mtime: stat.mtimeMs,
+    chars: content.length,
+    preview: makePreview(content),
+    tags: extractTags(content),
+    content,
+  };
+  noteCache.set(id, entry);
+  indexDoc(id, content);
+  return entry;
+}
+
+function invalidateNote(id) { noteCache.delete(id); removeDocFromIndex(id); }
+function invalidateAllNotes() { noteCache.clear(); inverted.clear(); docIndex.clear(); }
+
 async function listNotes() {
   const notes = [];
 
@@ -160,14 +373,14 @@ async function listNotes() {
       const id = prefix ? `${prefix}/${name}` : name;
       const full = path.join(dir, entry.name);
       try {
-        const stat = await fsp.stat(full);
-        const content = await fsp.readFile(full, 'utf8');
+        const cached = await getCachedNote(id, full);
         notes.push({
           id,
           folder: prefix,
-          mtime: stat.mtimeMs,
-          size: content.length,
-          preview: makePreview(content),
+          mtime: cached.mtime,
+          size: cached.chars,
+          preview: cached.preview,
+          tags: cached.tags,
         });
       } catch {
         /* 文件正在被改写时忽略这一次 */
@@ -184,6 +397,22 @@ async function readNote(id) {
   const content = await fsp.readFile(notePath(id), 'utf8');
   const stat = await fsp.stat(notePath(id));
   return { id, content, mtime: stat.mtimeMs };
+}
+
+/** 标签汇总：跨笔记统计每个标签出现的篇数，按篇数降序、名字排序 */
+async function tagSummary() {
+  const notes = await listNotes();
+  const map = new Map();
+  for (const note of notes) {
+    for (const tag of note.tags || []) {
+      const key = tag.toLowerCase();
+      const entry = map.get(key);
+      if (entry) entry.count += 1;
+      else map.set(key, { tag, count: 1 });
+    }
+  }
+  return [...map.values()]
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh'));
 }
 
 /** 按「本地日期」聚合每天的改动量：哪个文件最后改于那天，就算那天写过 */
@@ -241,6 +470,7 @@ async function writeNote(id, content) {
     await fsp.rm(tmp, { force: true });
     throw err;
   }
+  invalidateNote(id);
 }
 
 /* ------------------------------------------------------------------ *
@@ -323,8 +553,58 @@ async function readHistory(id, name) {
 async function searchNotes(query, limit = 40) {
   const q = String(query || '').trim();
   if (!q) return { q, total: 0, items: [] };
-  const needle = q.toLowerCase();
+
+  // 多词 AND：按空白拆词，一篇必须同时包含所有词才算命中；单词维持整串子串口径。
+  const tokens = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const multi = tokens.length > 1;
+  const needle = tokens[0] || '';
   const items = [];
+
+  /** 统计某子串在 lower 中的出现次数（单篇上限 5，与原口径一致） */
+  function countToken(lower, token) {
+    let hits = 0;
+    let pos = lower.indexOf(token);
+    while (pos >= 0 && hits < 5) {
+      hits += 1;
+      pos = lower.indexOf(token, pos + token.length);
+    }
+    return hits;
+  }
+
+  /** 取 pos 处前后上下文片段 */
+  function snippetAt(content, pos, tokLen) {
+    const from = Math.max(0, pos - 28);
+    const to = Math.min(content.length, pos + tokLen + 42);
+    return content.slice(from, to).replace(/\s+/g, ' ').trim();
+  }
+
+  // 倒排索引召回：单词沿用整串 bigram 交集；多词取各词召回集合的并集，
+  // 精排阶段再做 AND 过滤，保证不漏召回。未进索引（缓存未热）的文档放行兜底。
+  let candidates = null;
+  if (!multi) {
+    const qNorm = normalizeIndexText(q);
+    const qGrams = qNorm.length >= 2 ? gramsOf(q) : null;
+    if (qGrams && qGrams.size) {
+      candidates = null;
+      for (const g of qGrams) {
+        const set = inverted.get(g);
+        if (!set) { candidates = new Set(); break; }
+        candidates = candidates ? new Set([...candidates].filter((x) => set.has(x))) : new Set(set);
+      }
+    }
+  } else {
+    candidates = new Set();
+    let anyHit = false;
+    for (const t of tokens) {
+      const grams = normalizeIndexText(t).length >= 2 ? gramsOf(t) : null;
+      if (!grams || !grams.size) continue;
+      for (const g of grams) {
+        const set = inverted.get(g);
+        if (set) { anyHit = true; for (const id of set) candidates.add(id); }
+      }
+    }
+    if (!anyHit) candidates = new Set();
+  }
 
   async function walk(dir, prefix) {
     let entries;
@@ -342,28 +622,39 @@ async function searchNotes(query, limit = 40) {
         continue;
       }
       if (!entry.name.toLowerCase().endsWith('.md')) continue;
+      const id = prefix ? `${prefix}/${entry.name.slice(0, -3)}` : entry.name.slice(0, -3);
+      if (candidates && docIndex.has(id) && !candidates.has(id)) continue;
       try {
-        const content = await fsp.readFile(full, 'utf8');
+        const cached = await getCachedNote(id, full);
+        const content = cached.content;
         const lower = content.toLowerCase();
         let hits = 0;
-        let pos = lower.indexOf(needle);
-        const snippets = [];
-        while (pos >= 0 && hits < 5) {
-          hits += 1;
-          if (snippets.length < 2) {
-            const from = Math.max(0, pos - 28);
-            const to = Math.min(content.length, pos + needle.length + 42);
-            snippets.push(content.slice(from, to).replace(/\s+/g, ' ').trim());
+        let snippet = '';
+
+        if (!multi) {
+          let pos = lower.indexOf(needle);
+          let firstPos = pos;
+          while (pos >= 0 && hits < 5) {
+            hits += 1;
+            if (hits === 1) firstPos = pos;
+            pos = lower.indexOf(needle, pos + needle.length);
           }
-          pos = lower.indexOf(needle, pos + needle.length);
+          if (hits) snippet = snippetAt(content, firstPos, needle.length);
+        } else {
+          const perToken = tokens.map((t) => countToken(lower, t));
+          if (perToken.some((c) => c === 0)) continue;   // AND：缺任一词即不命中
+          hits = perToken.reduce((s, c) => s + c, 0);
+          let bestPos = -1;
+          let bestTok = '';
+          for (const t of tokens) {
+            const p = lower.indexOf(t);
+            if (p >= 0 && (bestPos < 0 || p < bestPos)) { bestPos = p; bestTok = t; }
+          }
+          snippet = bestPos >= 0 ? snippetAt(content, bestPos, bestTok.length) : '';
         }
+
         if (hits) {
-          items.push({
-            id: prefix ? `${prefix}/${entry.name.slice(0, -3)}` : entry.name.slice(0, -3),
-            hits,
-            snippet: snippets[0] || '',
-            mtime: (await fsp.stat(full)).mtimeMs,
-          });
+          items.push({ id, hits, snippet, mtime: cached.mtime });
         }
       } catch { /* 读不到就跳过 */ }
     }
@@ -403,7 +694,7 @@ async function scanTodos(limit = 800) {
       const id = prefix ? `${prefix}/${entry.name.slice(0, -3)}` : entry.name.slice(0, -3);
       let content;
       try {
-        content = await fsp.readFile(full, 'utf8');
+        content = (await getCachedNote(id, full)).content;
       } catch { continue; }
       const lines = content.split('\n');
       let heading = '';
@@ -431,6 +722,74 @@ async function scanTodos(limit = 800) {
 
   await walk(NOTES_DIR, '');
   return { total, done: doneCount, open: total - doneCount, items };
+}
+
+/* ---------- 反向链接：谁在正文里用 [[双链]] 引用了本篇 ---------- */
+
+const WIKI_LINK_RE = /\[\[([^\]\n]+)\]\]/g;
+
+/**
+ * 扫描所有笔记，返回链接到 targetId 的条目。
+ * 匹配口径与前端双链一致：`[[目标]]` 的目标可以是完整 id，
+ * 也可以只是不带分类的笔记名（basename 兜底）。代码块 / 行内代码里的不算引用。
+ */
+async function scanBacklinks(targetId) {
+  const base = targetId.includes('/') ? targetId.slice(targetId.lastIndexOf('/') + 1) : targetId;
+  const items = [];
+  const seen = new Set();
+
+  async function walk(dir, prefix) {
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'assets' || entry.name === '.trash' || entry.name === '.history') continue;
+        await walk(full, prefix ? `${prefix}/${entry.name}` : entry.name);
+        continue;
+      }
+      if (!entry.name.toLowerCase().endsWith('.md')) continue;
+      const id = prefix ? `${prefix}/${entry.name.slice(0, -3)}` : entry.name.slice(0, -3);
+      if (id === targetId) continue; // 自引不算反向链接
+      let content;
+      try {
+        content = (await getCachedNote(id, full)).content;
+      } catch { continue; }
+
+      const lines = content.split('\n');
+      let inCode = false;
+      let heading = '';
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (/^\s*```/.test(line)) { inCode = !inCode; continue; }
+        if (inCode) continue;
+        const h = /^#{1,6}\s+(.+)$/.exec(line);
+        if (h) heading = h[1].trim().replace(/[#`*_]/g, '').trim();
+        const clean = line.replace(/`[^`]*`/g, ' ');
+        WIKI_LINK_RE.lastIndex = 0;
+        let m;
+        while ((m = WIKI_LINK_RE.exec(clean))) {
+          const target = m[1].trim();
+          if (target !== targetId && target !== base) continue;
+          const key = `${id}:${i}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const snippet = clean.replace(/\[\[[^\]]+\]\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+          items.push({ id, line: i, text: snippet || target, heading });
+          break; // 同一行只记一条
+        }
+      }
+    }
+  }
+
+  await walk(NOTES_DIR, '');
+  items.sort((a, b) => a.id.localeCompare(b.id, 'zh') || a.line - b.line);
+  return { target: targetId, count: items.length, items };
 }
 
 async function toggleTodo(rawId, lineNo) {
@@ -501,6 +860,7 @@ async function trashNote(id) {
     file = `${flat}__${stamp}-${i}.md`;
   }
   await fsp.rename(src, path.join(TRASH_DIR, file));
+  invalidateNote(id);
 }
 
 async function listTrash() {
@@ -546,6 +906,7 @@ async function restoreTrashNote(file) {
     id = `${id.replace(/ \(\d+\)$/, '')} (${n})`;
   }
   await fsp.rename(src, notePath(id));
+  invalidateAllNotes();
   return id;
 }
 
@@ -563,10 +924,45 @@ async function renameNote(oldId, newId) {
   const dir = path.dirname(target);
   if (dir !== NOTES_DIR) await fsp.mkdir(dir, { recursive: true });
   await fsp.rename(notePath(oldId), target);
+  invalidateNote(oldId);
   return newId;
 }
 
 /** 列出全部分类（文件夹）路径，供侧栏树使用 */
+/* ---------- 手动排序：notes/.order.json 记录各父级下笔记 / 子分类的先后 ---------- */
+
+let orderCache = null;
+
+async function readOrder() {
+  if (orderCache) return orderCache;
+  try {
+    const raw = await fsp.readFile(ORDER_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    orderCache = {
+      notes: (parsed && parsed.notes) || {},
+      folders: (parsed && parsed.folders) || {},
+    };
+  } catch {
+    orderCache = { notes: {}, folders: {} };
+  }
+  return orderCache;
+}
+
+async function writeOrder() {
+  await fsp.writeFile(ORDER_FILE, JSON.stringify(orderCache, null, 2), 'utf8');
+}
+
+/** 设置某父级下一类条目的完整有序 id 列表；顺带清掉空父级 */
+async function saveOrderEntry(kind, parent, ids) {
+  const order = await readOrder();
+  const bucket = kind === 'folder' ? order.folders : order.notes;
+  const clean = [...new Set((Array.isArray(ids) ? ids : []).filter(Boolean))];
+  if (clean.length) bucket[parent || ''] = clean;
+  else delete bucket[parent || ''];
+  await writeOrder();
+  return order;
+}
+
 async function listFolders() {
   const out = [];
   async function walk(dir, prefix) {
@@ -645,6 +1041,7 @@ async function moveNote(id, toFolder) {
     throw Object.assign(new Error('目标分类里已有同名笔记'), { status: 409 });
   }
   await fsp.rename(notePath(src), notePath(newId));
+  invalidateNote(src);
   return newId;
 }
 
@@ -696,7 +1093,150 @@ async function renameFolder(fromPath, toPath) {
   }
   await fsp.mkdir(path.dirname(dst), { recursive: true });
   await fsp.rename(src, dst);
+  invalidateAllNotes();
   return to;
+}
+
+/* ------------------------------------------------------------------ *
+ *  零依赖 ZIP 打包（STORE 不压缩，仅用于本地整库备份）
+ *  条目 = { name: 正斜杠相对路径, data: Buffer }；文件名按 UTF-8 写入。
+ * ------------------------------------------------------------------ */
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(buf) {
+  let c = -1;
+  for (let i = 0; i < buf.length; i += 1) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ -1) >>> 0;
+}
+
+function dosDateTime(date) {
+  const d = date || new Date();
+  const time = ((d.getHours() & 0x1f) << 11) | ((d.getMinutes() & 0x3f) << 5) | ((d.getSeconds() >> 1) & 0x1f);
+  const dt = (((d.getFullYear() - 1980) & 0x7f) << 9) | (((d.getMonth() + 1) & 0xf) << 5) | (d.getDate() & 0x1f);
+  return { time: time & 0xffff, date: dt & 0xffff };
+}
+
+function buildZip(entries) {
+  const { time, date } = dosDateTime(new Date());
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+
+  for (const e of entries) {
+    const nameBuf = Buffer.from(e.name, 'utf8');
+    const data = e.data;
+    const crc = crc32(data);
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);            // 解压所需版本
+    local.writeUInt16LE(0x0800, 6);        // 文件名 UTF-8
+    local.writeUInt16LE(0, 8);             // method: STORE
+    local.writeUInt16LE(time, 10);
+    local.writeUInt16LE(date, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);   // 压缩后大小
+    local.writeUInt32LE(data.length, 22);   // 原始大小
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);            // extra 长度
+    locals.push(local, nameBuf, data);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);          // 制作版本
+    central.writeUInt16LE(20, 6);          // 解压所需版本
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(time, 12);
+    central.writeUInt16LE(date, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);          // extra
+    central.writeUInt16LE(0, 32);          // comment
+    central.writeUInt16LE(0, 34);          // 起始盘
+    central.writeUInt16LE(0, 36);          // 内部属性
+    central.writeUInt32LE(0, 38);          // 外部属性
+    central.writeUInt32LE(offset, 42);     // 本地头偏移
+    centrals.push(central, nameBuf);
+
+    offset += local.length + nameBuf.length + data.length;
+  }
+
+  const cdStart = offset;
+  const cdBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(cdStart, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...locals, cdBuf, eocd]);
+}
+
+/** 收集整库备份条目：现存 .md 笔记 + assets 附件；跳过 .trash / .history / 点开头目录 */
+async function collectBackupEntries() {
+  const entries = [];
+
+  async function walkNotes(dir, relPrefix) {
+    let ents;
+    try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of ents) {
+      if (ent.name.startsWith('.')) continue;
+      const full = path.join(dir, ent.name);
+      const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) {
+        if (rel === 'assets') continue;     // 附件单独整目录打包
+        await walkNotes(full, rel);
+        continue;
+      }
+      if (!ent.isFile() || !ent.name.toLowerCase().endsWith('.md')) continue;
+      entries.push({ name: `notes/${rel}`, data: await fsp.readFile(full) });
+    }
+  }
+
+  async function walkAssets(dir, relPrefix) {
+    let ents;
+    try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of ents) {
+      if (ent.name.startsWith('.')) continue;
+      const full = path.join(dir, ent.name);
+      const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) { await walkAssets(full, rel); continue; }
+      if (!ent.isFile()) continue;
+      entries.push({ name: `notes/assets/${rel}`, data: await fsp.readFile(full) });
+    }
+  }
+
+  await walkNotes(NOTES_DIR, '');
+  await walkAssets(ASSETS_DIR, '');
+
+  const noteCount = entries.filter((e) => e.name.startsWith('notes/') && !e.name.startsWith('notes/assets/')).length;
+  const assetCount = entries.filter((e) => e.name.startsWith('notes/assets/')).length;
+  const totalBytes = entries.reduce((s, e) => s + e.data.length, 0);
+  const manifest = {
+    app: 'NoteBook',
+    exportedAt: new Date().toISOString(),
+    noteCount,
+    assetCount,
+    totalBytes,
+    entries: entries.map((e) => e.name),
+  };
+  entries.push({ name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8') });
+  return entries;
 }
 
 /* ------------------------------------------------------------------ *
@@ -748,7 +1288,7 @@ function readRawBody(req, limit = MAX_ASSET_BYTES) {
       size += chunk.length;
       if (size > limit) {
         req.destroy();
-        reject(Object.assign(new Error('图片超过 25MB'), { status: 413 }));
+        reject(Object.assign(new Error('附件超过 200MB'), { status: 413 }));
         return;
       }
       chunks.push(chunk);
@@ -770,18 +1310,27 @@ async function handleApi(req, res, url) {
   // 上传图片（粘贴截图 / 拖入图片时调用）
   if (route === '/api/assets' && req.method === 'POST') {
     const rawType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
-    const ext = IMAGE_TYPES[rawType];
-    if (!ext) return sendJson(res, 400, { error: '只支持 PNG / JPG / GIF / WEBP / BMP 图片' });
+    const ext = ASSET_TYPES[rawType] || extFromFileName(req.headers['x-file-name']);
+    if (!ext) return sendJson(res, 400, { error: '只支持图片 / 视频 / 音频 / PDF / 压缩包' });
     const buf = await readRawBody(req);
     if (!buf.length) return sendJson(res, 400, { error: '文件为空' });
-    const name = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}${ext}`;
-    await fsp.writeFile(path.join(ASSETS_DIR, name), buf);
+    if (!sniffAsset(ext, buf)) return sendJson(res, 400, { error: `文件头与 ${ext} 类型不符，已拒绝` });
+    // 按内容 sha256 前 16 位命名：相同附件重复上传直接复用，不产生第二份
+    const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+    const name = `${hash}${ext}`;
+    const full = path.join(ASSETS_DIR, name);
+    if (!fs.existsSync(full)) await fsp.writeFile(full, buf);
     return sendJson(res, 201, { path: `assets/${name}`, url: `/assets/${name}` });
   }
 
   // 列表
   if (route === '/api/notes' && req.method === 'GET') {
     return sendJson(res, 200, await listNotes());
+  }
+
+  // 标签汇总（篇数）
+  if (route === '/api/tags' && req.method === 'GET') {
+    return sendJson(res, 200, await tagSummary());
   }
 
   // 新建（可指定名字，用于 [[双链]] 点击后创建）
@@ -816,6 +1365,26 @@ async function handleApi(req, res, url) {
 
   if (route === '/api/notes/info' && req.method === 'GET') {
     return sendJson(res, 200, { dir: NOTES_DIR, port: PORT });
+  }
+
+  // 整库备份：全部现存 .md + assets 附件打成一个 zip 下载（不含 .trash / .history）
+  if (route === '/api/backup' && req.method === 'GET') {
+    try {
+      const entries = await collectBackupEntries();
+      const zip = buildZip(entries);
+      const stamp = localStamp(new Date());
+      const fname = `notebook-backup-${stamp}.zip`;
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Content-Length': zip.length,
+        'Content-Disposition': `attachment; filename="notebook-backup-${stamp}.zip"; filename*=UTF-8''${encodeURIComponent(fname)}`,
+        'Cache-Control': 'no-store',
+      });
+      res.end(zip);
+      log(`整库备份导出：${entries.length - 1} 个文件，${(zip.length / 1024).toFixed(1)} KB`);
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
+    }
   }
 
   // 写作热力图：按天聚合
@@ -888,6 +1457,17 @@ async function handleApi(req, res, url) {
     }
   }
 
+  // 反向链接：哪些笔记用 [[双链]] 引用了当前这篇
+  if (route === '/api/backlinks' && req.method === 'GET') {
+    const id = normalizeId(idParam);
+    if (!id) return sendJson(res, 400, { error: '笔记名不合法' });
+    try {
+      return sendJson(res, 200, await scanBacklinks(id));
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
+    }
+  }
+
   if (route === '/api/todo/toggle' && req.method === 'POST') {
     const body = await readBody(req);
     try {
@@ -955,7 +1535,7 @@ async function handleApi(req, res, url) {
       try {
         mtime = (await fsp.stat(notePath(id))).mtimeMs;
       } catch { /* 取不到就退回时间戳 */ }
-      return sendJson(res, 200, { ok: true, id, mtime });
+      return sendJson(res, 200, { ok: true, id, mtime, tags: extractTags(body.content) });
     }
 
     if (req.method === 'DELETE') {
@@ -980,6 +1560,25 @@ async function handleApi(req, res, url) {
   }
 
   // 新建分类（知识库 / 分类都是文件夹）
+  // 手动排序：读取 / 保存各父级下笔记、子分类的先后顺序
+  if (route === '/api/order' && req.method === 'GET') {
+    const order = await readOrder();
+    return sendJson(res, 200, order);
+  }
+
+  if (route === '/api/order' && req.method === 'POST') {
+    const body = await readBody(req);
+    const kind = body.kind === 'folder' ? 'folder' : 'note';
+    const parent = typeof body.parent === 'string' ? body.parent : '';
+    if (!Array.isArray(body.ids)) return sendJson(res, 400, { error: 'ids 必须是数组' });
+    try {
+      const order = await saveOrderEntry(kind, parent, body.ids);
+      return sendJson(res, 200, { ok: true, order });
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
+    }
+  }
+
   if (route === '/api/folders' && req.method === 'GET') {
     return sendJson(res, 200, { folders: await listFolders() });
   }
@@ -1180,10 +1779,24 @@ server.on('error', (err) => {
   process.exit(1);
 });
 
+/** 冷启动后台预热：把现存笔记逐篇读入内存缓存并建好倒排索引，避免千篇规模时首次列表 / 搜索一波读盘。
+ *  不阻塞启动接口；预热期间到来的请求走既有懒加载兜底，不漏召回。 */
+async function warmupCache() {
+  const t = Date.now();
+  try {
+    const notes = await listNotes();
+    log(`预热完成：${notes.length} 篇已入缓存与索引，耗时 ${Date.now() - t} ms`);
+  } catch (err) {
+    log(`预热失败（不影响使用，按需懒加载）：${err.message}`);
+  }
+}
+
 server.listen(PORT, HOST, () => {
   log('LocalNote 已启动');
   log(`  地址：http://${HOST}:${PORT}`);
   log(`  笔记目录：${NOTES_DIR}`);
   log('  关闭窗口后服务会自动退出');
   openWindow();
+  // 延后片刻再后台预热，先把窗口 / 首屏放出去
+  setTimeout(() => { warmupCache(); }, 300);
 });

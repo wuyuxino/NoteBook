@@ -19,6 +19,8 @@ const el = {
   listEmpty: document.getElementById('list-empty'),
   noteCount: document.getElementById('note-count'),
   search: document.getElementById('search'),
+  tagPanel: document.getElementById('tag-panel'),
+  tagList: document.getElementById('tag-list'),
   btnNew: document.getElementById('btn-new'),
   btnNewEmpty: document.getElementById('btn-new-empty'),
   btnTheme: document.getElementById('btn-theme'),
@@ -30,10 +32,12 @@ const el = {
   editorArea: document.getElementById('editor-area'),
   editor: document.getElementById('editor'),
   preview: document.getElementById('preview'),
+  previewPane: document.querySelector('.pane-preview'),
   modeSwitch: document.getElementById('mode-switch'),
   insertGroup: document.querySelector('.insert-group'),
   fileInput: document.getElementById('file-input'),
   btnOutline: document.getElementById('btn-outline'),
+  btnBacklink: document.getElementById('btn-backlink'),
   btnTrash: document.getElementById('btn-trash'),
   btnExport: document.getElementById('btn-export'),
   exportMenu: document.getElementById('export-menu'),
@@ -111,6 +115,10 @@ function persistCollapsed() {
 const state = {
   notes: [],
   folders: [],
+  order: { notes: {}, folders: {} },
+  tree: null,
+  tags: [],
+  activeTag: '',
   selectedFolder: '',
   collapsed: new Set(loadCollapsed()),
   drag: null,
@@ -852,6 +860,7 @@ function mdToHtml(text) {
 
 const noteBase = (id) => String(id || '').split('/').pop();
 const noteParent = (id) => (String(id || '').includes('/') ? id.slice(0, id.lastIndexOf('/')) : '');
+const folderParent = (pathStr) => noteParent(pathStr);
 
 function isOpen(path) {
   return !state.collapsed.has(path);
@@ -876,6 +885,16 @@ function toggleFolder(path) {
   if (state.collapsed.has(path)) state.collapsed.delete(path);
   else state.collapsed.add(path);
   persistCollapsed();
+}
+
+/** 按手动顺序表排序：表内条目按表序在前，未登记的回退默认序附后 */
+function sortByOrder(entries, parent, orderMap, keyOf, defaultSort) {
+  const rank = new Map((orderMap[parent] || []).map((id, i) => [id, i]));
+  const picked = entries.filter((e) => rank.has(keyOf(e)));
+  const rest = entries.filter((e) => !rank.has(keyOf(e)));
+  picked.sort((a, b) => rank.get(keyOf(a)) - rank.get(keyOf(b)));
+  rest.sort(defaultSort);
+  return [...picked, ...rest];
 }
 
 /** 由分类列表 + 笔记列表拼出树 */
@@ -904,6 +923,17 @@ function buildTree(folders, notes) {
     ensure(parent).notes.push(note);
   }
 
+  function applyOrder(node) {
+    node.notes = sortByOrder(node.notes, node.path, state.order.notes, (n) => n.id, (a, b) => b.mtime - a.mtime);
+    const children = sortByOrder(
+      [...node.children.values()], node.path, state.order.folders,
+      (f) => f.path, (a, b) => a.name.localeCompare(b.name, 'zh')
+    );
+    node.children = new Map(children.map((f) => [f.name, f]));
+    for (const child of children) applyOrder(child);
+  }
+  applyOrder(root);
+
   function count(node) {
     let n = node.notes.length;
     for (const child of node.children.values()) n += count(child);
@@ -914,20 +944,56 @@ function buildTree(folders, notes) {
   return root;
 }
 
-/* ---------- 拖拽移动 ---------- */
+/* ---------- 拖拽移动 / 同层排序 ---------- */
 
 function clearDropHint() {
-  for (const node of el.list.querySelectorAll('.drop-target')) node.classList.remove('drop-target');
+  for (const node of el.list.querySelectorAll('.drop-target,.drop-before,.drop-after')) {
+    node.classList.remove('drop-target', 'drop-before', 'drop-after');
+  }
   el.list.classList.remove('root-target');
 }
 
-function canDrop(drag, toFolder) {
+/** 跨层是否允许移入：分类不能塞进自己的子孙；笔记可移入任意分类 */
+function canMoveInto(drag, toFolder) {
   if (!drag) return false;
   if (drag.kind === 'note') return noteParent(drag.id) !== toFolder;
   if (drag.id === toFolder) return false;
-  // 不能把分类塞进自己的子孙里
   if (toFolder && toFolder.startsWith(`${drag.id}/`)) return false;
-  return noteParent(drag.id) !== toFolder;
+  return folderParent(drag.id) !== toFolder;
+}
+
+/** 取某父级下全量条目当前顺序的 id（不受标签 / 搜索筛选影响） */
+function siblingsOf(kind, parent) {
+  if (kind === 'note') {
+    return sortByOrder(
+      state.notes.filter((n) => noteParent(n.id) === parent),
+      parent, state.order.notes, (n) => n.id, (a, b) => b.mtime - a.mtime
+    ).map((n) => n.id);
+  }
+  return sortByOrder(
+    state.folders.filter((f) => folderParent(f) === parent),
+    parent, state.order.folders, (f) => f, (a, b) => a.split('/').pop().localeCompare(b.split('/').pop(), 'zh')
+  );
+}
+
+async function saveOrder(kind, parent, ids) {
+  const res = await api('/api/order', jsonPost({ kind, parent, ids }));
+  if (res && res.order) state.order = res.order;
+}
+
+/** 同层拖拽：把 drag 插到目标条目的前 / 后 */
+async function reorderDrop(drag, tgt, mode) {
+  const { kind, parent } = drag;
+  const siblings = siblingsOf(kind, parent).filter((x) => x !== drag.id);
+  const idx = siblings.indexOf(tgt.id);
+  if (idx < 0) siblings.push(drag.id);
+  else siblings.splice(mode === 'before' ? idx : idx + 1, 0, drag.id);
+  try {
+    await saveOrder(kind, parent, siblings);
+    await refreshNotes();
+  } catch (err) {
+    toast(`排序失败：${err.message}`, true);
+  }
 }
 
 function attachDragSource(row, payload) {
@@ -947,30 +1013,47 @@ function attachDragSource(row, payload) {
   });
 }
 
-function attachDropTarget(row, getFolder) {
+function attachDropTarget(row, targetInfo) {
+  let mode = null; // 'into' | 'before' | 'after'
   row.addEventListener('dragover', (ev) => {
     if (!state.drag) return;
     ev.stopPropagation();
-    if (!canDrop(state.drag, getFolder())) {
-      clearDropHint();
-      return;
+    const drag = state.drag;
+    const tgt = targetInfo();
+    if (drag.kind === tgt.kind && drag.id === tgt.id) { clearDropHint(); mode = null; return; }
+    // 分类不能塞进自己的子孙
+    if (drag.kind === 'folder' && tgt.kind === 'folder' && tgt.id && tgt.id.startsWith(`${drag.id}/`)) {
+      clearDropHint(); mode = null; return;
     }
     ev.preventDefault();
-    ev.dataTransfer.dropEffect = 'move';
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
     clearDropHint();
-    row.classList.add('drop-target');
+    if (drag.parent === tgt.parent) {
+      const rect = row.getBoundingClientRect();
+      const before = ev.clientY - rect.top < rect.height / 2;
+      mode = before ? 'before' : 'after';
+      row.classList.add(before ? 'drop-before' : 'drop-after');
+    } else {
+      const toFolder = tgt.kind === 'folder' ? tgt.id : tgt.parent;
+      if (!canMoveInto(drag, toFolder)) { mode = null; return; }
+      mode = 'into';
+      row.classList.add('drop-target');
+    }
   });
 
   row.addEventListener('drop', (ev) => {
     if (!state.drag) return;
     ev.stopPropagation();
-    if (!canDrop(state.drag, getFolder())) {
-      clearDropHint();
-      return;
-    }
     ev.preventDefault();
+    const drag = state.drag;
+    const tgt = targetInfo();
     clearDropHint();
-    handleDrop(state.drag, getFolder());
+    if (mode === 'into') {
+      handleDrop(drag, tgt.kind === 'folder' ? tgt.id : tgt.parent);
+    } else if (mode) {
+      reorderDrop(drag, tgt, mode);
+    }
+    mode = null;
   });
 }
 
@@ -1029,11 +1112,31 @@ function noteRow(note, depth) {
   meta.textContent = `${fmtTime(note.mtime)} · ${note.size} 字`;
 
   row.append(title, meta);
+
+  if (note.tags && note.tags.length) {
+    const tagWrap = document.createElement('div');
+    tagWrap.className = 'note-item-tags';
+    for (const tag of note.tags.slice(0, 3)) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'note-tag' + (tag.toLowerCase() === state.activeTag.toLowerCase() ? ' active' : '');
+      chip.textContent = `#${tag}`;
+      chip.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        state.activeTag = state.activeTag === tag ? '' : tag;
+        renderTags();
+        renderList();
+      });
+      tagWrap.appendChild(chip);
+    }
+    row.appendChild(tagWrap);
+  }
+
   row.addEventListener('click', () => openNote(note.id));
 
-  attachDragSource(row, { kind: 'note', id: note.id });
-  // 拖到某篇笔记上 = 拖到它所在的分类
-  attachDropTarget(row, () => noteParent(note.id));
+  const np = noteParent(note.id);
+  attachDragSource(row, { kind: 'note', id: note.id, parent: np });
+  attachDropTarget(row, () => ({ kind: 'note', id: note.id, parent: np }));
   return row;
 }
 
@@ -1045,6 +1148,7 @@ function folderRow(node, depth, frag) {
     + (depth === 0 ? ' kb' : '')
     + (node.path === state.selectedFolder ? ' selected' : '');
   row.style.paddingLeft = `${4 + depth * 16}px`;
+  row.dataset.path = node.path;
   if (depth > 0) {
     row.classList.add('has-guide');
     row.style.setProperty('--guide', `${11 + (depth - 1) * 16}px`);
@@ -1092,13 +1196,14 @@ function folderRow(node, depth, frag) {
     openFolderMenu(node.path, ev.clientX, ev.clientY);
   });
 
-  attachDragSource(row, { kind: 'folder', id: node.path });
-  attachDropTarget(row, () => node.path);
+  const fp = folderParent(node.path);
+  attachDragSource(row, { kind: 'folder', id: node.path, parent: fp });
+  attachDropTarget(row, () => ({ kind: 'folder', id: node.path, parent: fp }));
 
   frag.appendChild(row);
 
   if (!open) return;
-  for (const child of [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh'))) {
+  for (const child of node.children.values()) {
     folderRow(child, depth + 1, frag);
   }
   for (const note of node.notes) frag.appendChild(noteRow(note, depth + 1));
@@ -1108,11 +1213,56 @@ function setDocTitle(id) {
   document.title = id ? noteBase(id) : 'NoteBook';
 }
 
+async function refreshTags() {
+  try {
+    const res = await api('/api/tags');
+    state.tags = Array.isArray(res) ? res : [];
+    if (state.activeTag && !state.tags.some((t) => t.tag.toLowerCase() === state.activeTag.toLowerCase())) {
+      state.activeTag = '';
+    }
+    renderTags();
+  } catch { /* 标签刷新失败不影响主流程 */ }
+}
+
+function renderTags() {
+  const active = state.activeTag.toLowerCase();
+  el.tagList.textContent = '';
+  if (!state.tags.length) {
+    el.tagPanel.hidden = true;
+    return;
+  }
+  el.tagPanel.hidden = false;
+  const frag = document.createDocumentFragment();
+  for (const t of state.tags) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'tag-chip' + (t.tag.toLowerCase() === active ? ' active' : '');
+    chip.title = `按 #${t.tag} 筛选；再次点击取消`;
+    const label = document.createElement('span');
+    label.className = 'tag-chip-label';
+    label.textContent = `#${t.tag}`;
+    const cnt = document.createElement('span');
+    cnt.className = 'tag-chip-count';
+    cnt.textContent = t.count;
+    chip.append(label, cnt);
+    chip.addEventListener('click', () => {
+      state.activeTag = state.activeTag === t.tag ? '' : t.tag;
+      renderTags();
+      renderList();
+    });
+    frag.appendChild(chip);
+  }
+  el.tagList.appendChild(frag);
+}
+
 function renderList() {
   const q = el.search.value.trim().toLowerCase();
-  const items = state.notes.filter((n) => !q
-    || n.id.toLowerCase().includes(q)
-    || (n.preview || '').toLowerCase().includes(q));
+  const active = state.activeTag.toLowerCase();
+  const items = state.notes.filter((n) => {
+    if (q && !n.id.toLowerCase().includes(q) && !(n.preview || '').toLowerCase().includes(q)) return false;
+    if (active && !(n.tags || []).some((t) => t.toLowerCase() === active)) return false;
+    return true;
+  });
 
   const tree = buildTree(state.folders, items);
 
@@ -1121,20 +1271,26 @@ function renderList() {
     el.listEmpty.hidden = true;
   } else {
     el.listEmpty.hidden = false;
-    el.listEmpty.textContent = state.notes.length || state.folders.length
-      ? '没有匹配的笔记'
-      : '还没有笔记，点左上角 ＋ 新建';
+    if (!state.notes.length && !state.folders.length) {
+      el.listEmpty.textContent = '还没有笔记，点左上角 ＋ 新建';
+    } else if (state.activeTag) {
+      el.listEmpty.textContent = `#${state.activeTag} 下没有笔记，再点一次标签取消筛选`;
+    } else {
+      el.listEmpty.textContent = '没有匹配的笔记';
+    }
   }
 
   const frag = document.createDocumentFragment();
   // 没有归类的笔记放最上面，下面才是知识库树
   for (const note of tree.notes) frag.appendChild(noteRow(note, 0));
-  for (const child of [...tree.children.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh'))) {
+  for (const child of tree.children.values()) {
     folderRow(child, 0, frag);
   }
   el.list.appendChild(frag);
 
-  el.noteCount.textContent = `${state.notes.length} 篇`;
+  el.noteCount.textContent = state.activeTag
+    ? `${items.length} / ${state.notes.length} 篇`
+    : `${state.notes.length} 篇`;
   setDocTitle(state.currentId);
 }
 
@@ -1164,7 +1320,7 @@ let mermaidThemeApplied = null;
 let mermaidTimer = null;
 
 function mermaidThemeName() {
-  return document.documentElement.dataset.theme === 'light' ? 'default' : 'dark';
+  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default';
 }
 
 function ensureMermaidInit() {
@@ -1268,6 +1424,23 @@ async function refreshNotes() {
   } catch {
     state.folders = [];
   }
+  try {
+    const order = await api('/api/order');
+    state.order = { notes: order.notes || {}, folders: order.folders || {} };
+  } catch {
+    state.order = { notes: {}, folders: {} };
+  }
+  try {
+    const res = await api('/api/tags');
+    state.tags = Array.isArray(res) ? res : [];
+  } catch {
+    state.tags = [];
+  }
+  // 当前标签已无笔记命中（如被删光）就退出该筛选
+  if (state.activeTag && !state.notes.some((n) => (n.tags || []).some((t) => t.toLowerCase() === state.activeTag.toLowerCase()))) {
+    state.activeTag = '';
+  }
+  renderTags();
   renderList();
 }
 
@@ -1305,6 +1478,11 @@ async function openNote(id, { focus = false } = {}) {
   renderPreview();
   updateWordCount();
   renderList();
+  // 打开新笔记两侧回到顶部，避免上一篇的滚动位置残留
+  el.editor.scrollTop = 0;
+  requestAnimationFrame(() => { el.previewPane.scrollTop = 0; });
+  // 切到另一篇时，若反向链接抽屉还开着，按新篇目刷新
+  if (!el.drawer.hidden && drawerMode === 'backlink') renderBacklinks();
   setStatus('已打开');
 
   if (focus) {
@@ -1627,8 +1805,10 @@ async function saveNow() {
       item.mtime = Date.now();
       item.size = content.length;
       item.preview = content.replace(/\s+/g, ' ').trim().slice(0, 90);
+      if (Array.isArray(saved.tags)) item.tags = saved.tags;
       renderList();
     }
+    refreshTags();
   })();
 
   try {
@@ -1862,42 +2042,118 @@ function insertSnippet(snippet) {
   el.editor.focus();
 }
 
-async function uploadImageFile(file) {
-  if (!file || !file.type.startsWith('image/')) return null;
-  setStatus('上传图片…', 'dirty');
+/* ---------- 附件上传：图片 / 视频 / 音频 / PDF / 压缩包 ---------- */
+
+const ASSET_EXT = {
+  image: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'],
+  video: ['mp4', 'webm', 'mov', 'mkv', 'ogv'],
+  audio: ['mp3', 'm4a', 'ogg', 'wav', 'oga'],
+  pdf: ['pdf'],
+  file: ['zip', '7z', 'rar', 'gz', 'tar'],
+};
+
+function assetKind(file) {
+  const t = String(file.type || '').toLowerCase();
+  if (t.startsWith('image/')) return 'image';
+  if (t.startsWith('video/')) return 'video';
+  if (t.startsWith('audio/')) return 'audio';
+  if (t === 'application/pdf') return 'pdf';
+  if (/^application\/(zip|x-zip-compressed|x-7z-compressed|x-rar-compressed|vnd\.rar|gzip|x-tar)$/.test(t)) return 'file';
+  const m = /\.([a-z0-9]+)$/i.exec(file.name || '');
+  if (m) {
+    const e = m[1].toLowerCase();
+    for (const [kind, list] of Object.entries(ASSET_EXT)) if (list.includes(e)) return kind;
+  }
+  return null;
+}
+
+const MAX_IMAGE_WIDTH = 1920;
+// 可在浏览器里重绘压缩的位图；GIF 动图、SVG 矢量不重绘，避免丢帧 / 失真
+const COMPRESSIBLE_IMAGE = ['image/png', 'image/jpeg', 'image/webp', 'image/bmp'];
+
+/** 超宽位图在前端按比例缩放到 MAX_IMAGE_WIDTH 以内；不超宽或压缩后反而更大就保留原图 */
+async function maybeCompressImage(file) {
+  const type = (file.type || '').toLowerCase();
+  if (!COMPRESSIBLE_IMAGE.includes(type)) return file;
+  let bitmap;
   try {
+    bitmap = await createImageBitmap(file);
+  } catch { return file; }
+  const { width, height } = bitmap;
+  if (width <= MAX_IMAGE_WIDTH) { if (bitmap.close) bitmap.close(); return file; }
+  const scale = MAX_IMAGE_WIDTH / width;
+  const canvas = document.createElement('canvas');
+  canvas.width = MAX_IMAGE_WIDTH;
+  canvas.height = Math.round(height * scale);
+  const ctx = canvas.getContext('2d');
+  if (type === 'image/jpeg') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  if (bitmap.close) bitmap.close();
+  const outType = type === 'image/bmp' ? 'image/png' : type;
+  const extMap = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' };
+  const blob = await new Promise((res) => canvas.toBlob(res, outType, (outType === 'image/jpeg' || outType === 'image/webp') ? 0.85 : undefined));
+  if (!blob || blob.size >= file.size) return file;
+  const base = file.name ? file.name.replace(/\.[a-z0-9]+$/i, '') : '截图';
+  return new File([blob], `${base}${extMap[outType] || ''}`, { type: outType });
+}
+
+async function uploadAssetFile(file) {
+  if (!file) return null;
+  setStatus('上传附件…', 'dirty');
+  try {
+    const payload = await maybeCompressImage(file);
     const resp = await fetch('/api/assets', {
       method: 'POST',
-      headers: { 'Content-Type': file.type },
-      body: file,
+      headers: {
+        'Content-Type': payload.type || 'application/octet-stream',
+        'X-File-Name': payload.name || '',
+      },
+      body: payload,
     });
     const data = await resp.json().catch(() => null);
     if (!resp.ok) throw new Error((data && data.error) || `上传失败 ${resp.status}`);
-    setStatus('已保存图片', 'ok');
+    setStatus('已保存附件', 'ok');
     return data;
   } catch (err) {
     setStatus('');
-    toast(`图片上传失败：${err.message}`, true);
+    toast(`附件上传失败：${err.message}`, true);
     return null;
   }
 }
 
-async function insertImage(file) {
-  const data = await uploadImageFile(file);
+function assetAlt(file, kind) {
+  const raw = String((file && file.name) || '').replace(/\.[a-z0-9]+$/i, '');
+  if (raw && !/^(image|blob|paste|截图)$/i.test(raw)) return raw;
+  const label = { image: '截图', video: '视频', audio: '录音', pdf: '文档', file: '附件' }[kind] || '附件';
+  return `${label} ${fmtClock(Date.now()).slice(5, 16)}`;
+}
+
+function assetMarkdown(kind, alt, path) {
+  switch (kind) {
+    case 'video': return `!video[${alt}](${path})`;
+    case 'audio': return `!audio[${alt}](${path})`;
+    case 'pdf': return `!pdf[${alt}](${path})`;
+    case 'file': return `!file[${alt}](${path})`;
+    default: return `![${alt}](${path})`;
+  }
+}
+
+async function insertAsset(file) {
+  const kind = assetKind(file);
+  if (!kind) { toast('不支持的文件类型', true); return; }
+  const data = await uploadAssetFile(file);
   if (!data) return;
-  // 剪贴板来的图片 name 常常是 image.png / blob，换成有意义的名字
-  const raw = String((file && file.name) || '').replace(/\.(png|jpe?g|gif|webp|bmp|svg)$/i, '');
-  const alt = !raw || /^(image|blob|paste|图片|截图)$/i.test(raw)
-    ? `截图 ${fmtClock(Date.now()).slice(5, 16)}`
-    : raw;
-  const markdown = `![${alt}](${data.path})`;
+  const alt = assetAlt(file, kind);
+  const markdown = assetMarkdown(kind, alt, data.path);
   const value = el.editor.value;
   const start = el.editor.selectionStart;
-  let prefix = '';
-  if (start > 0 && value[start - 1] !== '\n') prefix = '\n\n';
+  const prefix = start > 0 && value[start - 1] !== '\n' ? '\n\n' : '';
   applyText(value.slice(0, start) + prefix + markdown + '\n' + value.slice(start), start + prefix.length + markdown.length + 1);
   el.editor.focus();
 }
+
+// 兼容旧调用点：图片走同一套流程
+async function insertImage(file) { await insertAsset(file); }
 
 /* ================================================================
  *  抽屉（大纲 / 回收站）
@@ -1910,12 +2166,13 @@ function openDrawer(mode) {
   el.drawer.hidden = false;
   el.drawer.classList.toggle('wide', mode === 'activity');
   el.drawer.classList.toggle('history', mode === 'history' || mode === 'todo');
-  const titles = { trash: '回收站', activity: '写作热力图', history: '历史版本', todo: '全部待办', outline: '大纲' };
+  const titles = { trash: '回收站', activity: '写作热力图', history: '历史版本', todo: '全部待办', outline: '大纲', backlink: '反向链接' };
   el.drawerTitle.textContent = titles[mode] || '大纲';
   if (mode === 'trash') renderTrash();
   else if (mode === 'activity') renderActivity();
   else if (mode === 'history') renderHistory();
   else if (mode === 'todo') renderTodos();
+  else if (mode === 'backlink') renderBacklinks();
   else renderOutline();
 }
 
@@ -2143,6 +2400,97 @@ function renderOutline() {
     btn.addEventListener('click', () => jumpToLine(item.line));
     el.drawerBody.appendChild(btn);
   }
+}
+
+/** 反向链接：哪些笔记用 [[双链]] 引用了当前这篇 */
+async function renderBacklinks() {
+  const body = el.drawerBody;
+  body.textContent = '';
+  const id = state.currentId;
+  if (!id) {
+    body.innerHTML = '<div class="drawer-empty">先打开一篇笔记</div>';
+    return;
+  }
+  const loading = document.createElement('div');
+  loading.className = 'drawer-empty';
+  loading.textContent = '扫描引用这篇的笔记…';
+  body.appendChild(loading);
+
+  let data;
+  try {
+    data = await api(`/api/backlinks?id=${encodeURIComponent(id)}`);
+  } catch (err) {
+    body.innerHTML = `<div class="drawer-empty">读取失败：${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  body.textContent = '';
+
+  const head = document.createElement('div');
+  head.className = 'hist-head';
+  head.innerHTML = `<b>${data.count} 篇笔记引用了这篇</b>`
+    + `<span>扫的是所有正文里的 <code>[[双链]]</code>，代码块里的不算</span>`;
+  body.appendChild(head);
+
+  if (!data.items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'drawer-empty';
+    empty.textContent = '还没有其他笔记链接到这篇。在别的笔记里写 `' + `[[${noteBase(id)}]]` + '` 就会出现在这里。';
+    body.appendChild(empty);
+    return;
+  }
+
+  const list = document.createElement('div');
+  list.className = 'backlink-list';
+  for (const item of data.items) {
+    const row = document.createElement('div');
+    row.className = 'backlink-row todo-row';
+
+    const main = document.createElement('div');
+    main.className = 'todo-main';
+    const text = document.createElement('span');
+    text.className = 'todo-text';
+    text.textContent = item.text || '（双链）';
+    const meta = document.createElement('span');
+    meta.className = 'todo-meta';
+    meta.textContent = item.id + (item.heading ? ` · ${item.heading}` : '');
+    main.append(text, meta);
+
+    const jump = document.createElement('button');
+    jump.type = 'button';
+    jump.className = 'todo-jump';
+    jump.title = '打开这篇并定位到引用行';
+    jump.textContent = '↗';
+    jump.addEventListener('click', (event) => {
+      event.stopPropagation();
+      jumpToBacklink(item);
+    });
+
+    row.append(main, jump);
+    row.addEventListener('click', () => jumpToBacklink(item));
+    list.appendChild(row);
+  }
+  body.appendChild(list);
+}
+
+async function jumpToBacklink(item) {
+  if (state.currentId !== item.id) {
+    await flushSave();
+    await openNote(item.id);
+  }
+  const lines = el.editor.value.split('\n');
+  let idx = item.line;
+  const needle = (item.text || '').slice(0, 20);
+  if (!(lines[idx] || '').includes('[[') && needle && !lines.some((l) => l.includes(needle))) {
+    toast('这条引用刚被改过，刷新列表再试', true);
+    return;
+  }
+  if (!lines[idx]) idx = lines.findIndex((l) => l.includes('[['));
+  if (idx < 0) { toast('定位不到这一行', true); return; }
+  const start = idx === 0 ? 0 : lines.slice(0, idx).join('\n').length + 1;
+  el.editor.focus();
+  el.editor.setSelectionRange(start, start + lines[idx].length);
+  closeDrawer();
+  setStatus(`已跳到第 ${idx + 1} 行`, 'ok');
 }
 
 /** 把光标放到指定行：textarea 会自动滚动到光标位置 */
@@ -2381,6 +2729,22 @@ async function inlineKatexCss() {
   }
 }
 
+/** 导出 HTML 时把本地 assets 图片转成 base64 内联，单文件拷走也不裂图；外链 / data: 保留原样 */
+async function inlineImages(root) {
+  const imgs = Array.from(root.querySelectorAll('img[src]'));
+  await Promise.all(imgs.map(async (img) => {
+    const src = img.getAttribute('src') || '';
+    if (!/^\/assets\//i.test(src)) return;   // 仅内联本地 assets；http(s)/data:/blob 外链不动
+    try {
+      const resp = await fetch(src);
+      if (!resp.ok) return;
+      const type = resp.headers.get('content-type') || 'image/png';
+      const b64 = bufToBase64(await resp.arrayBuffer());
+      img.setAttribute('src', `data:${type};base64,${b64}`);
+    } catch { /* 读不到就保留原路径 */ }
+  }));
+}
+
 async function exportHtml() {
   const title = state.currentId || '未命名笔记';
 
@@ -2405,6 +2769,9 @@ async function exportHtml() {
     window.mermaidReady = false; // 让页面预览下次按当前主题重新初始化
     mermaidReset = true;
   }
+
+  // 本地图片转 base64 内联，导出的单文件 HTML 拷走也不裂图（视频 / 音频 / PDF 体积大，保留原路径）
+  await inlineImages(tmp);
 
   const body = tmp.innerHTML;
   tmp.remove();
@@ -2440,6 +2807,34 @@ ${body}
   setTimeout(() => URL.revokeObjectURL(url), 4000);
   if (mermaidReset) renderPreview();
   toast('已导出 HTML');
+}
+
+/** 整库备份：拉取服务端打包好的 zip（全部现存笔记 + 附件）并下载 */
+async function downloadBackup() {
+  try {
+    toast('正在打包整库备份…');
+    const resp = await fetch('/api/backup');
+    if (!resp.ok) {
+      const e = await resp.json().catch(() => ({}));
+      throw new Error(e.error || '备份失败');
+    }
+    const blob = await resp.blob();
+    let fname = `notebook-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+    const disp = resp.headers.get('Content-Disposition') || '';
+    const m = /filename\*=UTF-8''([^;]+)/i.exec(disp) || /filename="([^"]+)"/i.exec(disp);
+    if (m) fname = decodeURIComponent(m[1]);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    toast('已导出整库备份 zip');
+  } catch (err) {
+    toast(err.message || '备份失败', true);
+  }
 }
 
 /* ================================================================
@@ -3250,13 +3645,13 @@ async function handleDroppedIntoEditor(files) {
     toast('先打开一篇笔记，再把文件拖进编辑区', true);
     return;
   }
-  const images = files.filter((f) => f.type.startsWith('image/'));
+  const assets = files.filter((f) => assetKind(f));
   const texts = files.filter((f) => TEXT_FILE_RE.test(f.name));
-  const others = files.filter((f) => !images.includes(f) && !texts.includes(f));
+  const others = files.filter((f) => !assets.includes(f) && !texts.includes(f));
   if (others.length) toast(`不支持的文件：${others.map((f) => f.name).join('、')}`, true);
 
-  for (const file of images) {
-    await insertImage(file);
+  for (const file of assets) {
+    await insertAsset(file);
   }
   for (const file of texts) {
     try {
@@ -3269,7 +3664,7 @@ async function handleDroppedIntoEditor(files) {
   }
 }
 
-/** 拖进侧栏：md/txt 导入成新笔记，图片插进当前笔记 */
+/** 拖进侧栏：md/txt 导入成新笔记，图片 / 媒体 / 附件插进当前笔记 */
 async function handleDroppedIntoSidebar(files) {
   for (const file of files) {
     if (TEXT_FILE_RE.test(file.name)) {
@@ -3284,9 +3679,9 @@ async function handleDroppedIntoSidebar(files) {
       } catch (err) {
         toast(`导入 ${file.name} 失败：${err.message}`, true);
       }
-    } else if (file.type.startsWith('image/')) {
-      if (!state.currentId) { toast('先打开一篇笔记，图片才能插进去', true); continue; }
-      await insertImage(file);
+    } else if (assetKind(file)) {
+      if (!state.currentId) { toast('先打开一篇笔记，附件才能插进去', true); continue; }
+      await insertAsset(file);
     } else {
       toast(`不支持的文件：${file.name}`, true);
     }
@@ -3345,6 +3740,7 @@ el.btnNewEmpty.addEventListener('click', () => createNote());
 el.btnDelete.addEventListener('click', deleteNote);
 
 el.btnOutline.addEventListener('click', () => openDrawer('outline'));
+el.btnBacklink.addEventListener('click', () => openDrawer('backlink'));
 el.btnTrash.addEventListener('click', () => openDrawer('trash'));
 el.btnActivity.addEventListener('click', () => openDrawer('activity'));
 el.drawerClose.addEventListener('click', closeDrawer);
@@ -3373,7 +3769,7 @@ document.addEventListener('click', (event) => {
 });
 
 el.btnTheme.addEventListener('click', () => {
-  applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  applyTheme(nextTheme());
 });
 
 for (const btn of el.modeSwitch.querySelectorAll('button')) {
@@ -3403,6 +3799,10 @@ window.addEventListener('keydown', (event) => {
     event.preventDefault();
     el.search.focus();
     el.search.select();
+  } else if (key === 'g' && !event.altKey) {
+    if (!searchMarks.length) return;
+    event.preventDefault();
+    if (event.shiftKey) prevSearchHit(); else nextSearchHit();
   }
 });
 
@@ -3417,10 +3817,12 @@ window.addEventListener('beforeunload', (event) => {
   // 通知服务窗口已关闭；服务会等 5 秒，若期间没有心跳才真退出（用户点"取消"时心跳会续命）
   try { navigator.sendBeacon('/api/shutdown'); } catch { /* 忽略 */ }
 
-  // 拦住关闭，让浏览器弹确认框，避免误点右上角 X 直接退掉
-  event.preventDefault();
-  event.returnValue = '';
-  return '';
+  // 只有存在未保存改动时才拦一下弹确认；已保存（或没打开笔记）直接关，不打扰
+  if (state.currentId && state.editSeq !== state.savedSeq) {
+    event.preventDefault();
+    event.returnValue = '';
+    return '';
+  }
 });
 
 // 心跳：让服务知道窗口还活着（异常关闭时用于兜底退出）
@@ -3541,9 +3943,18 @@ insertGroupEl?.addEventListener('scroll', syncInsertScrollHint, { passive: true 
  *  主题 / 视图模式 / 初始化
  * ================================================================ */
 
+const THEME_ORDER = ['dark', 'light', 'paper'];
+
+function nextTheme() {
+  const cur = document.documentElement.dataset.theme || 'dark';
+  const i = THEME_ORDER.indexOf(cur);
+  return THEME_ORDER[(i + 1) % THEME_ORDER.length];
+}
+
 function applyTheme(theme) {
-  document.documentElement.dataset.theme = theme;
-  localStorage.setItem(LS.theme, theme);
+  const safe = THEME_ORDER.includes(theme) ? theme : 'dark';
+  document.documentElement.dataset.theme = safe;
+  localStorage.setItem(LS.theme, safe);
   // 流程图是用主题色画成 SVG 的，换主题要重画一次
   if (state.currentId) {
     window.mermaidReady = false;
@@ -3558,11 +3969,51 @@ function applyMode(mode) {
     btn.classList.toggle('active', btn.dataset.mode === mode);
   }
   localStorage.setItem(LS.mode, mode);
+  // 从单栏切回分屏时，预览可能因隐藏被重排到顶部，按编辑器当前比例对齐回来
+  if (mode === 'split') {
+    requestAnimationFrame(() => {
+      if (state.mode === 'split') applyScrollRatio(el.previewPane, scrollRatioOf(el.editor));
+    });
+  }
+}
+
+/* ---------- 分屏滚动联动：编辑 / 预览按滚动比例双向跟随 ---------- */
+
+let scrollSyncUntil = 0;
+
+function scrollRatioOf(node) {
+  const max = node.scrollHeight - node.clientHeight;
+  if (max <= 0) return 0;
+  return Math.min(1, Math.max(0, node.scrollTop / max));
+}
+
+function applyScrollRatio(node, ratio) {
+  const max = node.scrollHeight - node.clientHeight;
+  if (max <= 0) return;
+  node.scrollTop = ratio * max;
+}
+
+function bindSplitScrollSync() {
+  const editNode = el.editor;
+  const previewNode = el.previewPane;
+  if (!editNode || !previewNode) return;
+
+  const link = (source, target) => {
+    source.addEventListener('scroll', () => {
+      if (state.mode !== 'split') return;
+      if (Date.now() < scrollSyncUntil) return;
+      scrollSyncUntil = Date.now() + 60;
+      applyScrollRatio(target, scrollRatioOf(source));
+    });
+  };
+  link(editNode, previewNode);
+  link(previewNode, editNode);
 }
 
 async function init() {
   applyTheme(localStorage.getItem(LS.theme) || 'dark');
   applyMode(localStorage.getItem(LS.mode) || 'split');
+  bindSplitScrollSync();
   syncInsertScrollHint();
 
   await refreshNotes();
@@ -3588,6 +4039,9 @@ async function init() {
 /* ---------- 1. 全文搜索：下拉面板 + 预览内高亮跳转 ---------- */
 
 let searchPanelTimer = null;
+let searchReqSeq = 0;          // 搜索请求序号：过期的在途结果直接丢弃，避免旧响应覆盖新面板
+let searchInFlight = null;     // 当前在途的搜索 Promise，Enter 可复用而不是重复发起
+let searchInFlightQuery = '';  // 在途请求对应的搜索词，词变了不复用
 
 function closeSearchPanel() {
   if (!el.searchPanel) return;
@@ -3597,14 +4051,30 @@ function closeSearchPanel() {
 
 async function runFullSearch(query) {
   const q = String(query || '').trim();
-  if (!q) { closeSearchPanel(); return; }
-  let data;
-  try {
-    data = await api(`/api/search?q=${encodeURIComponent(q)}`);
-  } catch {
+  const seq = ++searchReqSeq;
+  if (!q) {
     closeSearchPanel();
+    searchQuery = '';
+    clearSearchHighlight();
+    searchInFlight = null;
+    searchInFlightQuery = '';
     return;
   }
+  let data;
+  try {
+    const p = api(`/api/search?q=${encodeURIComponent(q)}`);
+    searchInFlight = p;
+    searchInFlightQuery = q;
+    data = await p;
+  } catch {
+    if (seq === searchReqSeq) closeSearchPanel();
+    searchInFlight = null;
+    searchInFlightQuery = '';
+    return;
+  }
+  if (seq !== searchReqSeq) { searchInFlight = null; return; }   // 已有更新的搜索发起，丢弃这份旧结果
+  searchInFlight = null;
+  searchInFlightQuery = '';
   if (!el.searchPanel) return;
   if (!data.items || !data.items.length) {
     el.searchPanel.innerHTML = `<div class="search-empty">没有笔记包含「${escapeHtml(q)}」</div>`;
@@ -3631,6 +4101,7 @@ async function runFullSearch(query) {
 
 async function openNoteWithSearch(id, q) {
   await openNote(id);
+  if (state.currentId !== id) return;   // 等待期间用户已切到别的笔记，旧高亮不要标过去
   searchQuery = q;
   highlightPreviewQuery(true);
 }
@@ -3661,7 +4132,7 @@ function scrollToSearchMark(i) {
 function setSearchStatus() {
   const n = searchMarks.length;
   if (!n) { setStatus(`没在这篇里找到「${searchQuery}」`); return; }
-  setStatus(`第 ${searchHitIndex + 1} / ${n} 处 · Enter 下一处 · Esc 清除高亮`);
+  setStatus(`第 ${searchHitIndex + 1} / ${n} 处 · Enter / Ctrl+G 下一处 · Shift+Ctrl+G 上一处 · Esc 清除高亮`);
 }
 
 function highlightPreviewQuery(scrollToFirst) {
@@ -3669,6 +4140,27 @@ function highlightPreviewQuery(scrollToFirst) {
   const q = String(searchQuery || '').trim();
   if (!q || !el.preview || !el.preview.firstChild) { setSearchStatus(); return; }
   const needle = q.toLowerCase();
+  const tokens = needle.split(/\s+/).filter(Boolean);
+
+  // 收集某文本里所有词的命中区间，排序后合并重叠 / 相邻段
+  function collectRanges(lower) {
+    const ranges = [];
+    for (const t of tokens) {
+      let p = lower.indexOf(t);
+      while (p >= 0) {
+        ranges.push([p, p + t.length]);
+        p = lower.indexOf(t, p + t.length);
+      }
+    }
+    ranges.sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const r of ranges) {
+      const last = merged[merged.length - 1];
+      if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+      else merged.push([r[0], r[1]]);
+    }
+    return merged;
+  }
 
   const walker = document.createTreeWalker(el.preview, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
@@ -3685,18 +4177,17 @@ function highlightPreviewQuery(scrollToFirst) {
   for (const node of nodes) {
     const text = node.nodeValue;
     const lower = text.toLowerCase();
-    let pos = lower.indexOf(needle);
-    if (pos < 0) continue;
+    const ranges = collectRanges(lower);
+    if (!ranges.length) continue;
     const frag = document.createDocumentFragment();
     let last = 0;
-    while (pos >= 0) {
-      if (pos > last) frag.appendChild(document.createTextNode(text.slice(last, pos)));
+    for (const [start, end] of ranges) {
+      if (start > last) frag.appendChild(document.createTextNode(text.slice(last, start)));
       const mark = document.createElement('mark');
       mark.className = 'search-hit';
-      mark.textContent = text.slice(pos, pos + q.length);
+      mark.textContent = text.slice(start, end);
       frag.appendChild(mark);
-      last = pos + q.length;
-      pos = lower.indexOf(needle, last);
+      last = end;
     }
     if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
     node.parentNode.replaceChild(frag, node);
@@ -3716,7 +4207,18 @@ function nextSearchHit() {
   setSearchStatus();
 }
 
+function prevSearchHit() {
+  if (!searchMarks.length) { searchQuery = el.search.value.trim(); highlightPreviewQuery(true); return; }
+  searchHitIndex = (searchHitIndex - 1 + searchMarks.length) % searchMarks.length;
+  scrollToSearchMark(searchHitIndex);
+  setSearchStatus();
+}
+
 function clearSearch() {
+  clearTimeout(searchPanelTimer);
+  ++searchReqSeq;            // 让在途搜索结果失效，旧响应别再弹出面板
+  searchInFlight = null;
+  searchInFlightQuery = '';
   closeSearchPanel();
   searchQuery = '';
   clearSearchHighlight();
@@ -3729,7 +4231,12 @@ el.search.addEventListener('input', () => {
   renderList();
   clearTimeout(searchPanelTimer);
   const q = el.search.value.trim();
-  if (!q) { closeSearchPanel(); searchQuery = ''; clearSearchHighlight(); return; }
+  if (!q) {
+    ++searchReqSeq;
+    searchInFlight = null;
+    searchInFlightQuery = '';
+    closeSearchPanel(); searchQuery = ''; clearSearchHighlight(); return;
+  }
   searchPanelTimer = setTimeout(() => { runFullSearch(q); }, 420);
 });
 
@@ -3743,7 +4250,10 @@ el.search.addEventListener('keydown', (event) => {
       if (first) { first.click(); return; }
     }
     if (searchQuery && searchQuery === q && searchMarks.length) { nextSearchHit(); return; }
-    runFullSearch(q).then(() => {
+    clearTimeout(searchPanelTimer);
+    // 同一搜索词已有在途请求就复用，避免 Enter 再发一次并发请求；词变了才重新搜
+    const pending = (searchInFlight && searchInFlightQuery === q) ? searchInFlight : runFullSearch(q);
+    Promise.resolve(pending).then(() => {
       const first = el.searchPanel && el.searchPanel.querySelector('.search-row');
       if (first) first.click();
     });
@@ -4187,10 +4697,12 @@ const PALETTE_COMMANDS = [
   { name: '历史版本', hint: '当前这一篇', run: () => openDrawer('history') },
   { name: '写作热力图', hint: '全年', run: () => openDrawer('activity') },
   { name: '大纲', hint: '当前这一篇', run: () => openDrawer('outline') },
+  { name: '反向链接', hint: '谁引用了这篇', run: () => openDrawer('backlink') },
   { name: '回收站', hint: '已删除的笔记', run: () => openDrawer('trash') },
   { name: '导出 HTML', hint: '单文件、带样式', run: () => exportHtml() },
+  { name: '整库备份（zip）', hint: '全部笔记 + 附件', run: () => downloadBackup() },
   { name: '快捷键面板', hint: 'Ctrl+/', run: () => openShortcuts() },
-  { name: '切换深色 / 浅色', hint: '主题', run: () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark') },
+  { name: '切换主题（深 / 浅 / 暖纸）', hint: '主题', run: () => applyTheme(nextTheme()) },
 ];
 
 let paletteIndex = 0;
@@ -4411,6 +4923,7 @@ const SHORTCUT_ROWS = [
   ['Ctrl + S', '立即保存（平时 0.7 秒自动保存）'],
   ['Ctrl + N', '新建笔记'],
   ['Ctrl + F', '聚焦侧栏搜索框'],
+  ['Ctrl + G / Shift + Ctrl + G', '全文搜索：下一个 / 上一个命中'],
   ['Ctrl + H', '查找与替换（只在当前这篇）'],
   ['Ctrl + /', '打开这个快捷键面板'],
   ['Enter', '列表 / 任务 / 引用自动续行，表格补一行'],
