@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NoteBook</title>
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/vendor/katex/katex.min.css">
+</head>
+<body>
+<div class="app">
+
+  <aside class="sidebar">
+    <div class="sidebar-head">
+      <div class="brand"><img class="brand-logo" src="/logo.svg" alt="">NoteBook</div>
+      <div class="new-wrap">
+        <button id="btn-new" class="icon-btn" title="新建">＋</button>
+        <div id="new-menu" class="menu new-menu" hidden>
+          <button type="button" data-new="note">新建笔记</button>
+          <button type="button" data-new="folder">新建分类</button>
+          <button type="button" data-new="kb">新建知识库</button>
+        </div>
+      </div>
+    </div>
+    <div class="search-wrap">
+      <input id="search" type="text" placeholder="搜索标题或内容…（Enter 全文搜索）" autocomplete="off" spellcheck="false">
+      <div id="search-panel" class="search-panel" hidden></div>
+    </div>
+    <div class="list-wrap">
+      <div id="note-list" class="note-list tree"></div>
+      <div id="list-empty" class="list-empty" hidden>没有匹配的笔记</div>
+    </div>
+    <div class="sidebar-foot">
+      <span id="note-count">0 篇</span>
+      <div class="foot-actions">
+        <button id="btn-activity" class="icon-btn" title="写作热力图">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="3" y="3" width="5" height="5" rx="1"/><rect x="10" y="3" width="5" height="5" rx="1"/><rect x="17" y="3" width="4" height="5" rx="1"/>
+            <rect x="3" y="10" width="5" height="5" rx="1"/><rect x="10" y="10" width="5" height="5" rx="1"/><rect x="17" y="10" width="4" height="5" rx="1"/>
+            <rect x="3" y="17" width="5" height="4" rx="1"/><rect x="10" y="17" width="5" height="4" rx="1"/><rect x="17" y="17" width="4" height="4" rx="1"/>
+          </svg>
+        </button>
+        <button id="btn-outline" class="icon-btn" title="大纲">☰</button>
+        <button id="btn-history" class="icon-btn" title="这一篇的历史版本">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/>
+          </svg>
+        </button>
+        <button id="btn-todo" class="icon-btn" title="全部待办（跨笔记）">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <rect x="3" y="3" width="18" height="18" rx="4"/><path d="M7.5 12.2l3 3 6-6.4"/>
+          </svg>
+        </button>
+        <button id="btn-trash" class="icon-btn" title="回收站">♻</button>
+        <button id="btn-theme" class="icon-btn" title="切换深浅色">◐</button>
+      </div>
+    </div>
+  </aside>
+
+  <div id="sidebar-drag" class="drag-handle" title="拖动调整侧栏宽度，双击恢复默认"></div>
+
+  <main class="main">
+
+    <section id="welcome" class="welcome">
+      <div class="welcome-logo"><img class="welcome-mark" src="/logo.svg" alt="">NoteBook</div>
+      <p class="welcome-sub">本地 Markdown 笔记 · 数据保存在本机的 <code>notes</code> 文件夹</p>
+      <ul class="welcome-tips">
+        <li><kbd>Ctrl</kbd> + <kbd>N</kbd> 新建笔记</li>
+        <li><kbd>Ctrl</kbd> + <kbd>S</kbd> 立即保存（平时会自动保存）</li>
+        <li>左侧点击标题即可打开，顶部输入框回车可重命名</li>
+      </ul>
+      <button id="btn-new-empty" class="primary-btn">新建第一篇笔记</button>
+    </section>
+
+    <section id="workspace" class="workspace" hidden>
+      <header class="toolbar">
+        <div class="title-wrap">
+          <input id="note-name" class="note-name" spellcheck="false" autocomplete="off" title="文件名，回车确认重命名">
+          <span class="title-extension">.md</span>
+        </div>
+
+        <div class="insert-group">
+          <button type="button" class="insert-btn" data-insert="table" title="插入表格">表格</button>
+          <button type="button" class="insert-btn" data-insert="todo" title="插入待办清单">待办</button>
+          <button type="button" class="insert-btn" data-insert="callout" title="插入高亮块">高亮</button>
+          <button type="button" class="insert-btn" data-insert="fold" title="插入折叠块">折叠</button>
+          <button type="button" class="insert-btn" data-insert="calendar" title="插入日历">日历</button>
+          <button type="button" class="insert-btn" data-insert="mermaid" title="插入流程图">流程图</button>
+          <button type="button" class="insert-btn" data-insert="image" title="插入图片">图片</button>
+          <div class="insert-more-wrap">
+            <button type="button" id="btn-insert-more" class="insert-btn insert-more" title="更多内容块">＋</button>
+          </div>
+        </div>
+
+        <div class="toolbar-actions">
+          <div id="mode-switch" class="mode-switch">
+            <button type="button" data-mode="edit" title="仅编辑">编辑</button>
+            <button type="button" data-mode="split" title="左右分屏">分屏</button>
+            <button type="button" data-mode="preview" title="仅预览">预览</button>
+          </div>
+          <div class="export-wrap">
+            <button id="btn-export" class="export-btn" title="导出">导出</button>
+            <div id="export-menu" class="menu" hidden>
+              <button type="button" data-export="html">导出 HTML</button>
+              <button type="button" data-export="print">打印 / 存为 PDF</button>
+            </div>
+          </div>
+          <button id="btn-clean" class="icon-btn" title="清理 HTML 标签：把网页复制来的 &lt;font&gt; 之类还原成纯文本">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 6L4 12l4 6M16 6l4 6-4 6M13.5 4.5l-3 15"/>
+            </svg>
+          </button>
+          <button id="btn-delete" class="icon-btn danger" title="删除笔记">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+              <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+      <div id="insert-menu" class="menu insert-menu" hidden>
+  <div class="menu-group">结构</div>
+  <button type="button" data-insert="toc">目录 TOC</button>
+  <button type="button" data-insert="cols">分栏两列</button>
+  <button type="button" data-insert="timeline">时间线</button>
+  <button type="button" data-insert="steps">步骤条</button>
+  <button type="button" data-insert="hr">分割线</button>
+  <button type="button" data-insert="footnote">脚注</button>
+  <div class="menu-group">公式</div>
+  <button type="button" data-insert="math">行内公式</button>
+  <button type="button" data-insert="mathblock">公式块</button>
+  <div class="menu-group">媒体</div>
+  <button type="button" data-insert="grid">图片并排</button>
+  <button type="button" data-insert="file">附件卡片</button>
+  <button type="button" data-insert="video">视频 / 音频</button>
+  <button type="button" data-insert="pdf">PDF 内嵌</button>
+  <div class="menu-group">标记</div>
+  <button type="button" data-insert="badge">状态徽章</button>
+  <button type="button" data-insert="progress">进度条</button>
+  <button type="button" data-insert="link">链接卡片</button>
+      </div>
+
+      <div id="editor-area" class="editor-area mode-split">
+        <div class="pane pane-edit">
+          <textarea id="editor" spellcheck="false" placeholder="开始写点什么…"></textarea>
+        </div>
+        <div id="split-drag" class="drag-handle split-handle" title="拖动调整分屏比例，双击恢复 50/50"></div>
+        <div class="pane pane-preview">
+          <div id="preview" class="markdown-body"></div>
+        </div>
+      </div>
+
+      <footer class="statusbar">
+        <span id="status-text" class="status-text">就绪</span>
+        <span class="status-right">
+          <span id="word-count">0 字</span>
+          <span class="dot">·</span>
+          <span id="saved-at">—</span>
+        </span>
+      </footer>
+    </section>
+
+  </main>
+</div>
+
+<aside id="drawer" class="drawer" hidden>
+  <header class="drawer-head">
+    <span id="drawer-title">大纲</span>
+    <button id="drawer-close" class="icon-btn" title="关闭">×</button>
+  </header>
+  <div id="drawer-body" class="drawer-body"></div>
+</aside>
+
+<input type="file" id="file-input" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" hidden>
+
+<div id="folder-menu" class="menu folder-menu" hidden>
+  <button type="button" data-folder="rename">重命名分类</button>
+  <button type="button" data-folder="new-note">在此新建笔记</button>
+  <button type="button" data-folder="delete" class="danger-text">删除分类</button>
+</div>
+
+<div id="ask" class="modal-mask" hidden>
+  <div class="modal-box">
+    <div id="ask-title" class="modal-title">新建分类</div>
+    <input id="ask-input" class="modal-input" type="text" spellcheck="false" autocomplete="off">
+    <div id="ask-hint" class="modal-hint"></div>
+    <div class="modal-actions">
+      <button type="button" id="ask-cancel" class="ghost-btn">取消</button>
+      <button type="button" id="ask-ok" class="primary-btn">确定</button>
+    </div>
+  </div>
+</div>
+
+<div id="conflict" class="modal-mask" hidden>
+  <div class="modal-box">
+    <div class="modal-title">这篇笔记在磁盘上被改过了</div>
+    <div id="conflict-text" class="modal-text"></div>
+    <div class="modal-actions">
+      <button type="button" id="conflict-ignore" class="ghost-btn">先不管</button>
+      <button type="button" id="conflict-reload" class="ghost-btn">重新加载磁盘版本</button>
+      <button type="button" id="conflict-keep" class="primary-btn">保留我这份</button>
+    </div>
+    <div class="modal-hint">「保留我这份」会先把磁盘上的版本另存为一篇 conflict 笔记，再覆盖原文件，不会丢东西。</div>
+  </div>
+</div>
+
+<div id="replace" class="modal-mask" hidden>
+  <div class="modal-box modal-replace">
+    <div class="modal-title">查找与替换<span class="modal-note">（只在当前这一篇里）</span></div>
+    <input id="replace-find" class="modal-input" type="text" placeholder="查找什么" spellcheck="false" autocomplete="off">
+    <input id="replace-with" class="modal-input" type="text" placeholder="替换成什么（留空 = 删除）" spellcheck="false" autocomplete="off">
+    <div id="replace-count" class="modal-hint">输入查找内容后显示命中数量</div>
+    <div class="modal-actions">
+      <button type="button" id="replace-cancel" class="ghost-btn">关闭</button>
+      <button type="button" id="replace-one" class="ghost-btn">替换下一个</button>
+      <button type="button" id="replace-all" class="primary-btn">全部替换</button>
+    </div>
+  </div>
+</div>
+
+<div id="shortcuts" class="modal-mask" hidden>
+  <div class="modal-box modal-shortcuts">
+    <div class="modal-title">快捷键</div>
+    <div id="shortcuts-list" class="shortcut-list"></div>
+    <div class="modal-actions">
+      <button type="button" id="shortcuts-close" class="ghost-btn">知道了</button>
+    </div>
+  </div>
+</div>
+
+<div id="palette" class="modal-mask palette-mask" hidden>
+  <div class="modal-box palette">
+    <input id="palette-input" class="modal-input palette-input" type="text"
+           placeholder="输入笔记名跳转，或 &gt; 开头执行命令…" autocomplete="off" spellcheck="false">
+    <div id="palette-list" class="palette-list"></div>
+    <div class="palette-foot">
+      <span><kbd>方向键</kbd> 选择</span>
+      <span><kbd>Enter</kbd> 打开</span>
+      <span><kbd>Esc</kbd> 关闭</span>
+    </div>
+  </div>
+</div>
+
+<div id="lightbox" class="lightbox" hidden>
+  <div class="lightbox-hint">滚轮缩放 · 拖动平移 · 点空白或按 Esc 关闭</div>
+  <img id="lightbox-img" alt="">
+</div>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="/vendor/highlight.min.js" defer></script>
+<script src="/vendor/hljs-extra.min.js" defer></script>
+<script src="/vendor/mermaid.min.js" defer></script>
+<script src="/vendor/katex/katex.min.js" defer></script>
+<script src="/app.js" defer></script>
+</body>
+</html>

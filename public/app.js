@@ -1,0 +1,4466 @@
+'use strict';
+
+/* ================================================================
+ *  LocalNote 前端
+ *  —— 源码编辑 + 实时预览，Markdown 扩展语法见 README
+ * ================================================================ */
+
+const LS = {
+  theme: 'localnote.theme',
+  mode: 'localnote.mode',
+  last: 'localnote.lastId',
+  collapsed: 'localnote.collapsed',
+  sidebarWidth: 'localnote.sidebarWidth',
+  splitRatio: 'localnote.splitRatio',
+};
+
+const el = {
+  list: document.getElementById('note-list'),
+  listEmpty: document.getElementById('list-empty'),
+  noteCount: document.getElementById('note-count'),
+  search: document.getElementById('search'),
+  btnNew: document.getElementById('btn-new'),
+  btnNewEmpty: document.getElementById('btn-new-empty'),
+  btnTheme: document.getElementById('btn-theme'),
+  btnDelete: document.getElementById('btn-delete'),
+  btnClean: document.getElementById('btn-clean'),
+  welcome: document.getElementById('welcome'),
+  workspace: document.getElementById('workspace'),
+  noteName: document.getElementById('note-name'),
+  editorArea: document.getElementById('editor-area'),
+  editor: document.getElementById('editor'),
+  preview: document.getElementById('preview'),
+  modeSwitch: document.getElementById('mode-switch'),
+  insertGroup: document.querySelector('.insert-group'),
+  fileInput: document.getElementById('file-input'),
+  btnOutline: document.getElementById('btn-outline'),
+  btnTrash: document.getElementById('btn-trash'),
+  btnExport: document.getElementById('btn-export'),
+  exportMenu: document.getElementById('export-menu'),
+  drawer: document.getElementById('drawer'),
+  drawerTitle: document.getElementById('drawer-title'),
+  drawerBody: document.getElementById('drawer-body'),
+  drawerClose: document.getElementById('drawer-close'),
+  statusText: document.getElementById('status-text'),
+  wordCount: document.getElementById('word-count'),
+  savedAt: document.getElementById('saved-at'),
+  toast: document.getElementById('toast'),
+  btnActivity: document.getElementById('btn-activity'),
+  btnHistory: document.getElementById('btn-history'),
+  btnTodo: document.getElementById('btn-todo'),
+  searchPanel: document.getElementById('search-panel'),
+  replace: document.getElementById('replace'),
+  replaceFind: document.getElementById('replace-find'),
+  replaceWith: document.getElementById('replace-with'),
+  replaceCount: document.getElementById('replace-count'),
+  replaceOne: document.getElementById('replace-one'),
+  replaceAll: document.getElementById('replace-all'),
+  replaceCancel: document.getElementById('replace-cancel'),
+  shortcuts: document.getElementById('shortcuts'),
+  shortcutsList: document.getElementById('shortcuts-list'),
+  shortcutsClose: document.getElementById('shortcuts-close'),
+  lightbox: document.getElementById('lightbox'),
+  lightboxImg: document.getElementById('lightbox-img'),
+  palette: document.getElementById('palette'),
+  paletteInput: document.getElementById('palette-input'),
+  paletteList: document.getElementById('palette-list'),
+  conflict: document.getElementById('conflict'),
+  conflictText: document.getElementById('conflict-text'),
+  conflictKeep: document.getElementById('conflict-keep'),
+  conflictReload: document.getElementById('conflict-reload'),
+  conflictIgnore: document.getElementById('conflict-ignore'),
+
+  // 侧栏树
+  newMenu: document.getElementById('new-menu'),
+  folderMenu: document.getElementById('folder-menu'),
+  askMask: document.getElementById('ask'),
+  askTitle: document.getElementById('ask-title'),
+  askInput: document.getElementById('ask-input'),
+  askHint: document.getElementById('ask-hint'),
+  askOk: document.getElementById('ask-ok'),
+  askCancel: document.getElementById('ask-cancel'),
+
+  // 可拖动分隔条
+  sidebar: document.querySelector('.sidebar'),
+  sidebarDrag: document.getElementById('sidebar-drag'),
+  splitDrag: document.getElementById('split-drag'),
+};
+
+/* 搜索状态：放顶部用 var，保证 renderPreview 早调用时也不会踩 TDZ */
+var searchQuery = '';
+var searchMarks = [];
+var searchHitIndex = 0;
+
+/* ---------- 侧栏树状态 ---------- */
+
+function loadCollapsed() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS.collapsed) || '[]');
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistCollapsed() {
+  try {
+    localStorage.setItem(LS.collapsed, JSON.stringify([...state.collapsed]));
+  } catch { /* 隐私模式忽略 */ }
+}
+
+const state = {
+  notes: [],
+  folders: [],
+  selectedFolder: '',
+  collapsed: new Set(loadCollapsed()),
+  drag: null,
+  currentId: null,
+  mode: 'split',
+  editSeq: 0,
+  savedSeq: 0,
+  previewTimer: null,
+  saveTimer: null,
+  savingPromise: null,
+  calZoomLine: null,
+  /* 磁盘基准：当前笔记上次「已知」的 mtime，用来发现外部程序的改动 */
+  fileStat: null,
+  lastSaveAt: 0,
+  conflictOpen: false,
+  conflictId: null,
+  conflictCheckedAt: 0,
+  conflictDiskMtime: null,
+  activity: null,
+};
+
+/* ================================================================
+ *  通用工具
+ * ================================================================ */
+
+async function api(pathname, options = {}) {
+  const resp = await fetch(pathname, options);
+  const text = await resp.text();
+  let data = null;
+  try { text && (data = JSON.parse(text)); } catch { /* 非 JSON */ }
+  if (!resp.ok) throw new Error((data && data.error) || `请求失败 ${resp.status}`);
+  return data;
+}
+
+const jsonPost = (payload) => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(payload),
+});
+
+const pad = (n) => String(n).padStart(2, '0');
+
+/** 本地日期串 YYYY-MM-DD（避免 toISOString 的时区偏移） */
+function dateStr(d) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function fmtTime(ms) {
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日`;
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+}
+
+function fmtNow() {
+  const d = new Date();
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function setStatus(text, kind = '') {
+  el.statusText.textContent = text;
+  el.statusText.className = 'status-text' + (kind ? ` ${kind}` : '');
+}
+
+let toastTimer = null;
+function toast(text, isError = false) {
+  el.toast.textContent = text;
+  el.toast.className = 'toast show' + (isError ? ' error' : '');
+  el.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.toast.className = 'toast';
+    setTimeout(() => { el.toast.hidden = true; }, 200);
+  }, 2200);
+}
+
+/* ================================================================
+ *  Markdown 渲染
+ * ================================================================ */
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[c]);
+}
+
+const CALLOUT_META = {
+  info: { icon: 'ℹ️', label: '信息' },
+  tip: { icon: '💡', label: '提示' },
+  success: { icon: '✅', label: '成功' },
+  warning: { icon: '⚠️', label: '注意' },
+  danger: { icon: '⛔', label: '警告' },
+};
+
+/** 去掉标题开头自带的 emoji，图标统一由渲染器提供 */
+function stripLeadingEmoji(text) {
+  return String(text).replace(/^[\p{Extended_Pictographic}\uFE0F\u200D\s]+/u, '').trim();
+}
+
+function resolveAsset(src) {
+  if (/^(https?:|data:|blob:)/i.test(src)) return src;
+  if (src.startsWith('./assets/')) return '/' + src.slice(2);
+  if (src.startsWith('assets/')) return '/' + src;
+  return src;
+}
+
+/** 当前笔记列表，供 [[双链]] 判断目标是否存在 */
+let knownNotes = new Set();
+
+/* ---------- 数学公式（本地 KaTeX） ---------- */
+function mathHtml(tex, display) {
+  const katex = window.katex;
+  if (!katex || typeof katex.renderToString !== 'function') {
+    return `<code class="math-src">${escapeHtml(tex)}</code>`;
+  }
+  try {
+    return katex.renderToString(String(tex), {
+      throwOnError: false,
+      displayMode: !!display,
+      output: 'html',
+      strict: 'ignore',
+    });
+  } catch {
+    return `<code class="math-src">${escapeHtml(tex)}</code>`;
+  }
+}
+
+/* ---------- 附件 / 媒体（只放行 assets 与 http(s)） ---------- */
+function safeMediaSrc(src) {
+  const s = String(src || '');
+  if (/^https?:/i.test(s)) return escapeHtml(s);
+  if (/^(?:\.\/)?assets\//i.test(s)) return escapeHtml(resolveAsset(s));
+  return null;
+}
+
+function mediaCardHtml(kind, name, src) {
+  const href = safeMediaSrc(src);
+  const label = (name || '').trim() || String(src || '').split('/').pop() || kind;
+  if (!href) return `<span class="media-bad">⚠ 只支持 assets/ 或 http(s) 地址：${escapeHtml(src)}</span>`;
+  if (kind === 'video') {
+    return `<video class="media-video" controls preload="metadata" src="${href}"></video>`;
+  }
+  if (kind === 'audio') {
+    return `<audio class="media-audio" controls preload="metadata" src="${href}"></audio>`;
+  }
+  if (kind === 'pdf') {
+    return `<div class="pdf-card"><iframe class="pdf-frame" src="${href}" loading="lazy" title="${escapeHtml(label)}"></iframe>`
+      + `<div class="pdf-foot"><a href="${href}" target="_blank" rel="noopener">${escapeHtml(label)}</a> · 新窗口打开</div></div>`;
+  }
+  return `<a class="file-card" href="${href}" target="_blank" rel="noopener" download="${escapeHtml(label)}">`
+    + `<span class="file-icon">📄</span>`
+    + `<span class="file-main"><span class="file-name">${escapeHtml(label)}</span>`
+    + `<span class="file-path">${escapeHtml(String(src))}</span></span>`
+    + `<span class="file-dl">下载</span></a>`;
+}
+
+const BADGE_COLORS = ['purple', 'blue', 'green', 'orange', 'red', 'gray'];
+
+function inlineMd(raw) {
+  const slots = [];
+  const stash = (html) => { slots.push(html); return `\u0001${slots.length - 1}\u0001`; };
+  let s = String(raw == null ? '' : raw);
+
+  // 行内代码（原文保护）
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => stash(`<code>${escapeHtml(c)}</code>`));
+
+  // 行内公式 $...$（首尾带空格的不认，避免把 $100 当成公式）
+  s = s.replace(/\$([^$\n]+)\$/g, (whole, tex) => {
+    if (!tex.trim() || /^\s/.test(tex) || /\s$/.test(tex) || /^\d+$/.test(tex.trim())) return whole;
+    return stash(mathHtml(tex, false));
+  });
+
+  // 状态徽章 [!通过] / [!通过:green]
+  s = s.replace(/\[!([^\]\n:]+?)(?::([A-Za-z]+))?\]/g, (_, text, color) => {
+    const c = BADGE_COLORS.indexOf(String(color || '').toLowerCase()) >= 0 ? String(color).toLowerCase() : 'purple';
+    return stash(`<span class="badge b-${c}">${escapeHtml(text.trim())}</span>`);
+  });
+
+  // 进度条 {{60%}} / {{60%|说明}}
+  s = s.replace(/\{\{(\d{1,3})%(?:\|([^}]*))?\}\}/g, (_, pct, label) => {
+    const v = Math.max(0, Math.min(100, Number(pct)));
+    return stash(`<span class="prog-row"><span class="prog"><i style="width:${v}%"></i></span>`
+      + `<span class="prog-label">${escapeHtml(label ? label.trim() : `${v}%`)}</span></span>`);
+  });
+
+  // 脚注引用 [^1]
+  s = s.replace(/\[\^([^\]\s]+)\]/g, (_, key) => stash(
+    `<sup class="fn-ref"><a href="#fn-${escapeHtml(key)}">${escapeHtml(key)}</a></sup>`,
+  ));
+
+  // 附件 / 音视频 / PDF：!file[名称](assets/x)、!video[...]、!audio[...]、!pdf[...]
+  s = s.replace(/!(file|video|audio|pdf)(?:\[([^\]\n]*)\])?\(([^)\s]+)\)/g,
+    (_, kind, name, src) => stash(mediaCardHtml(kind, name, src)));
+
+  s = escapeHtml(s);
+  s = s.replace(/!\[([^\]\n]*)\]\(([^)\s]+)\)/g,
+    (_, alt, src) => `<img src="${resolveAsset(src)}" alt="${alt}" loading="lazy">`);
+  s = s.replace(/\[\[([^\]\n]+)\]\]/g, (_, rawName) => {
+    const name = rawName.trim();
+    const exists = knownNotes.has(name);
+    return `<a class="wiki-link${exists ? '' : ' missing'}" data-note="${name}">${name}</a>`;
+  });
+  s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g,
+    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  s = s.replace(/==([^=\n]+)==/g, '<mark>$1</mark>');
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => slots[Number(i)] || '');
+  return s;
+}
+
+function splitRow(line) {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+}
+
+function isTableSep(line) {
+  return /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(line);
+}
+
+function alignAttr(a) {
+  return a ? ` style="text-align:${a}"` : '';
+}
+
+function tableHtml(header, aligns, rows) {
+  const th = header.map((c, k) => `<th${alignAttr(aligns[k])}>${inlineMd(c)}</th>`).join('');
+  const trs = rows.map((r) => `<tr>${header
+    .map((_, k) => `<td${alignAttr(aligns[k])}>${inlineMd(r[k] || '')}</td>`)
+    .join('')}</tr>`).join('');
+  return `<div class="table-wrap"><table><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table></div>`;
+}
+
+/* highlight.js 没内置的写法，映射到最接近的语言 */
+const CODE_LANG_ALIAS = {
+  cuda: 'cpp', cu: 'cpp', cuh: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp', hxx: 'cpp',
+  stm32: 'c', keil: 'c', mcu: 'c',
+};
+
+/** 用本地 highlight.js 给代码上色；语言没注册或者库没加载就返回 null（照样显示纯文本） */
+function highlightCode(code, lang) {
+  let lower = String(lang || '').toLowerCase();
+  if (!lower) return null;
+  if (CODE_LANG_ALIAS[lower]) lower = CODE_LANG_ALIAS[lower];
+  const hljs = window.hljs;
+  if (!hljs || typeof hljs.highlight !== 'function') return null;
+  try {
+    if (!hljs.getLanguage(lower)) return null;
+    return hljs.highlight(code, { language: lower, ignoreIllegals: true }).value;
+  } catch {
+    return null;
+  }
+}
+
+function codeBlockHtml(lang, code) {
+  const lower = String(lang || '').toLowerCase();
+  if (lower === 'mermaid') {
+    return `<div class="code-block mermaid-block">`
+      + `<div class="code-head"><span class="code-lang">mermaid</span>`
+      + `<button type="button" class="copy-btn">复制源码</button></div>`
+      + `<pre class="mermaid-src" hidden>${escapeHtml(code)}</pre>`
+      + `<div class="mermaid">${escapeHtml(code)}</div></div>`;
+  }
+  const colored = highlightCode(code, lower);
+  const inner = colored === null ? escapeHtml(code) : colored;
+  const codeClass = colored === null ? '' : ` class="hljs language-${escapeHtml(lower)}"`;
+  const lineCount = String(code).split('\n').length;
+  const gutter = lineCount > 1
+    ? `<div class="code-gutter">${Array.from({ length: lineCount }, (_, i) => `<span>${i + 1}</span>`).join('')}</div>`
+    : '';
+  return `<div class="code-block">`
+    + `<div class="code-head"><span class="code-lang">${escapeHtml(lang || 'text')}</span>`
+    + `<button type="button" class="copy-btn">复制</button></div>`
+    + `<div class="code-body">${gutter}<pre><code${codeClass}>${inner}</code></pre></div></div>`;
+}
+
+const CAL_COLORS = ['purple', 'blue', 'green', 'orange', 'red'];
+const CAL_COLOR_NAMES = { purple: '紫', blue: '蓝', green: '绿', orange: '橙', red: '红' };
+
+/** 解析日历块里的一条日程：- 2026-11-06 [09:30] 标题 | 颜色 | 说明 */
+function parseCalEvent(line) {
+  if (!line || typeof line.text !== 'string') return null;
+  const m = line.text.match(/^\s*-\s+(\d{4}-\d{2}-\d{2})(?:\s+(\d{1,2}:\d{2}))?\s+(.+)$/);
+  if (!m) return null;
+  const parts = m[3].split('|');
+  const title = (parts[0] || '').trim();
+  if (!title) return null;
+  const colorRaw = (parts[1] || '').trim().toLowerCase();
+  const color = CAL_COLORS.indexOf(colorRaw) >= 0 ? colorRaw : 'purple';
+  const desc = (parts.slice(2).join('|') || '').trim();
+  return { date: m[1], time: m[2] || '', title, color, desc, no: line.no };
+}
+
+function calEventLine(ev) {
+  let out = `- ${ev.date}${ev.time ? ` ${ev.time}` : ''} ${ev.title} | ${ev.color}`;
+  if (ev.desc) out += ` | ${ev.desc.replace(/\r?\n/g, ' ').trim()}`;
+  return out;
+}
+
+/** 日历块内容区的结束行（即闭合 ::: 的行号） */
+function calBlockEnd(lines, blockLine) {
+  if (blockLine < 0 || blockLine >= lines.length) return lines.length;
+  let j = blockLine + 1;
+  while (j < lines.length && !/^:::\s*$/.test(lines[j])) j += 1;
+  return j;
+}
+
+function calendarHtml(arg, knownDates, lineNo, innerLines, opts) {
+  const zoomable = !opts || opts.zoom !== false;
+  const now = new Date();
+  let year = now.getFullYear();
+  let month = now.getMonth() + 1;
+  const hit = String(arg || '').match(/(\d{4})[-/](\d{1,2})/);
+  if (hit) {
+    year = Number(hit[1]);
+    month = Math.min(12, Math.max(1, Number(hit[2])));
+  }
+
+  const byDate = new Map();
+  for (const ln of (innerLines || [])) {
+    const ev = parseCalEvent(ln);
+    if (!ev) continue;
+    if (!byDate.has(ev.date)) byDate.set(ev.date, []);
+    byDate.get(ev.date).push(ev);
+  }
+
+  const first = new Date(year, month - 1, 1);
+  const lead = (first.getDay() + 6) % 7;          // 周一为第一列
+  const days = new Date(year, month, 0).getDate();
+  const todayStr = dateStr(now);
+
+  const cells = [];
+  for (let i = 0; i < lead; i += 1) cells.push('<div class="cal-cell empty"></div>');
+  for (let d = 1; d <= days; d += 1) {
+    const ds = `${year}-${pad(month)}-${pad(d)}`;
+    const list = byDate.get(ds) || [];
+    const cls = ['cal-cell'];
+    if (ds === todayStr) cls.push('today');
+    if (list.length) cls.push('has-event');
+
+    let chips = '';
+    list.slice(0, 3).forEach((ev) => {
+      const tip = `${ev.time ? `${ev.time} ` : ''}${escapeHtml(ev.title)}${ev.desc ? ` · ${escapeHtml(ev.desc)}` : ''}`;
+      const head = ev.time ? `<b>${escapeHtml(ev.time)}</b>` : '';
+      chips += `<div class="cal-event c-${ev.color}" data-line="${ev.no}" data-date="${ds}" title="${tip}">`
+        + `${head}${escapeHtml(ev.title)}</div>`;
+    });
+    if (list.length > 3) chips += `<div class="cal-more">+${list.length - 3}</div>`;
+
+    cells.push(`<div class="${cls.join(' ')}" data-date="${ds}" data-block="${lineNo}">`
+      + `<span class="cal-day">${d}</span>`
+      + (chips ? `<div class="cal-events">${chips}</div>` : '')
+      + `</div>`);
+  }
+  while (cells.length % 7 !== 0) cells.push('<div class="cal-cell empty"></div>');
+
+  const fmtMonth = (y, m) => `${y}-${pad(m)}`;
+  const prev = month === 1 ? fmtMonth(year - 1, 12) : fmtMonth(year, month - 1);
+  const next = month === 12 ? fmtMonth(year + 1, 1) : fmtMonth(year, month + 1);
+
+  return `<div class="calendar-card" data-block="${lineNo}">`
+    + `<div class="cal-head">`
+    + `<button type="button" class="cal-nav" data-line="${lineNo}" data-month="${prev}" title="上个月">‹</button>`
+    + `<div class="cal-title">${year} 年 ${month} 月</div>`
+    + `<div class="cal-head-right">`
+    + `<button type="button" class="cal-nav" data-line="${lineNo}" data-month="${next}" title="下个月">›</button>`
+    + (zoomable ? `<button type="button" class="cal-nav cal-zoom-btn" data-line="${lineNo}" title="放大查看">⤢</button>` : '')
+    + `</div>`
+    + `</div>`
+    + `<div class="cal-weekdays">${['一', '二', '三', '四', '五', '六', '日'].map((w) => `<span>${w}</span>`).join('')}</div>`
+    + `<div class="cal-grid">${cells.join('')}</div>`
+    + `<div class="cal-foot">点日期新建日程 · 点日程条编辑 · 点 ⤢ 放大查看</div>`
+    + `</div>`;
+}
+
+/* ---------- 新容器块：分栏 / 图片并排 / 时间线 / 步骤条 / 链接卡 ---------- */
+
+let renderCtx = null; // { headings, headIndex, footnoteDefs }
+
+function splitCols(lines) {
+  const cols = [];
+  let cur = [];
+  for (const ln of lines) {
+    if (/^\s*---split---\s*$/.test(ln.text)) { cols.push(cur); cur = []; continue; }
+    cur.push(ln);
+  }
+  cols.push(cur);
+  return cols;
+}
+
+function renderCols(arg, innerLines, knownDates) {
+  const cols = splitCols(innerLines);
+  const weights = String(arg || '').trim().match(/^\d+(?:\.\d+)?\s+\d+(?:\.\d+)?$/i)
+    ? arg.trim().split(/\s+/).slice(0, cols.length)
+    : null;
+  const track = weights ? weights.map((w) => `${w}fr`).join(' ') : `repeat(${cols.length}, minmax(0, 1fr))`;
+  const cells = cols.map((lines, i) => {
+    if (!lines.some((l) => l.text.trim())) return `<div class="cols-cell empty">（第 ${i + 1} 栏，点这里开始写）</div>`;
+    return `<div class="cols-cell">${parseBlocks(lines, knownDates)}</div>`;
+  });
+  return `<div class="cols-block" style="grid-template-columns:${track}">${cells.join('')}</div>`;
+}
+
+function renderGrid(arg, innerLines) {
+  const perRow = Math.max(1, Math.min(4, parseInt(arg, 10) || 2));
+  const items = [];
+  for (const ln of innerLines) {
+    const m = ln.text.match(/^\s*!\[([^\]\n]*)\]\(([^)\s]+)\)\s*$/);
+    if (m) items.push({ alt: m[1], src: m[2] });
+  }
+  if (!items.length) items.push({ alt: '', src: '' });
+  const cells = items.map((it) => (it.src
+    ? `<figure class="grid-item"><img src="${resolveAsset(it.src)}" alt="${escapeHtml(it.alt)}" loading="lazy">`
+      + (it.alt ? `<figcaption>${escapeHtml(it.alt)}</figcaption>` : '') + '</figure>'
+    : '<figure class="grid-item empty">在这里放 ![](assets/xxx.png)</figure>'));
+  return `<div class="grid-block" style="grid-template-columns:repeat(${perRow}, minmax(0, 1fr))">${cells.join('')}</div>`;
+}
+
+function renderTimeline(innerLines, knownDates, numbered) {
+  const rows = [];
+  for (const ln of innerLines) {
+    const m = ln.text.match(/^\s*[-*+]\s+(.+)$/);
+    if (!m) continue;
+    const parts = m[1].split('|').map((p) => p.trim());
+    const when = parts.length > 1 ? parts[0] : '';
+    const title = parts.length > 1 ? parts[1] : parts[0];
+    const desc = parts.slice(2).join(' | ');
+    rows.push({ when, title, desc });
+  }
+  if (!rows.length) rows.push({ when: '', title: '在这里写 - 日期 | 标题 | 说明', desc: '' });
+  const cls = numbered ? 'steps-block' : 'timeline-block';
+  const body = rows.map((r, i) => {
+    const dot = numbered ? `<span class="tl-dot">${i + 1}</span>` : '<span class="tl-dot"></span>';
+    return `<li class="tl-item"><span class="tl-mark">${dot}</span>`
+      + `<div class="tl-body">${r.when ? `<span class="tl-when">${inlineMd(r.when)}</span>` : ''}`
+      + `<div class="tl-title">${inlineMd(r.title)}</div>`
+      + (r.desc ? `<div class="tl-desc">${inlineMd(r.desc)}</div>` : '')
+      + `</div></li>`;
+  }).join('');
+  return `<ul class="${cls}">${body}</ul>`;
+}
+
+function renderLinkCard(arg) {
+  const raw = String(arg || '').trim();
+  let url = '';
+  let title = raw;
+  const m = raw.match(/(https?:\/\/\S+)\s*$/i);
+  if (m) {
+    url = m[1];
+    title = raw.slice(0, m.index).replace(/[|\s]+$/, '').trim() || url;
+  }
+  const host = url ? (() => { try { return new URL(url).hostname; } catch { return ''; } })() : '';
+  if (!url) {
+    return '<div class="link-card"><span class="link-icon">🔗</span>'
+      + '<div class="link-main"><div class="link-title">标题没写对</div>'
+      + '<div class="link-desc">写法：::: link 标题 https://example.com</div></div></div>';
+  }
+  return `<a class="link-card" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">`
+    + `<span class="link-icon">🔗</span><div class="link-main">`
+    + `<div class="link-title">${inlineMd(title)}</div>`
+    + `<div class="link-desc">${escapeHtml(host || url)}</div></div>`
+    + `<span class="link-go">↗</span></a>`;
+}
+
+function tocHtml() {
+  const heads = (renderCtx && renderCtx.headings) || [];
+  if (!heads.length) return '<nav class="toc"><div class="toc-head">目录</div><div class="toc-empty">还没有标题，写 `# 标题` 就会自动列进目录。</div></nav>';
+  const items = heads.map((hd) => `<a class="toc-item lv${hd.level}" href="#${hd.id}">${inlineMd(hd.text)}</a>`).join('');
+  return `<nav class="toc"><div class="toc-head">目录</div>${items}</nav>`;
+}
+
+function renderContainer(type, arg, innerLines, knownDates, lineNo) {
+  if (type === 'calendar') return calendarHtml(arg, knownDates, lineNo, innerLines);
+  if (type === 'cols' || type === 'columns') return renderCols(arg, innerLines, knownDates);
+  if (type === 'grid' || type === 'gallery') return renderGrid(arg, innerLines);
+  if (type === 'timeline') return renderTimeline(innerLines, knownDates, false);
+  if (type === 'steps') return renderTimeline(innerLines, knownDates, true);
+  if (type === 'link') return renderLinkCard(arg);
+
+  const bodyHtml = innerLines.length ? parseBlocks(innerLines, knownDates) : '';
+
+  if (type === 'fold' || type === 'details') {
+    return `<details class="fold"><summary>${inlineMd(arg || '展开')}</summary>`
+      + `<div class="fold-body">${bodyHtml}</div></details>`;
+  }
+
+  const meta = CALLOUT_META[type] || CALLOUT_META.info;
+  const cls = CALLOUT_META[type] ? type : 'info';
+  const title = inlineMd(stripLeadingEmoji(arg || '') || meta.label);
+  return `<div class="callout callout-${cls}">`
+    + `<div class="callout-head"><span class="callout-icon">${meta.icon}</span>`
+    + `<span class="callout-title">${title}</span></div>`
+    + `<div class="callout-body">${bodyHtml}</div></div>`;
+}
+
+function isBlockStart(t) {
+  return /^(#{1,6})\s|^\s*```|^\s*>|^\s*[-*+]\s|^\s*\d+[.)]\s|^\s*(?:-{3,}|_{3,}|\*{3,})\s*$|^:::/.test(t);
+}
+
+function parseBlocks(lines, knownDates) {
+  const out = [];
+  let i = 0;
+  let listType = null;
+  const lastNo = lines.length ? lines[lines.length - 1].no : 0;
+  const closeList = () => {
+    if (listType) { out.push(`</${listType}>`); listType = null; }
+  };
+
+  // 给块的最外层标签打上源文件行号范围（预览里据此做"就地编辑"）
+  const withRange = (html, start, end) => String(html)
+    .replace(/^(\s*<[a-zA-Z][^\s>]*)/, `$1 data-md-start="${start}" data-md-end="${end == null ? start : end}"`);
+
+  while (i < lines.length) {
+    const cur = lines[i];
+    const text = cur.text;
+
+    // ---- 代码块 ----
+    const fence = text.match(/^\s*```(\S*)\s*$/);
+    if (fence) {
+      closeList();
+      const lang = fence[1] || '';
+      let j = i + 1;
+      const buf = [];
+      while (j < lines.length && !/^\s*```\s*$/.test(lines[j].text)) {
+        buf.push(lines[j].text);
+        j += 1;
+      }
+      const endNo = j < lines.length ? lines[j].no : lastNo;
+      i = Math.min(j + 1, lines.length);
+      out.push(withRange(codeBlockHtml(lang, buf.join('\n')), cur.no, endNo));
+      continue;
+    }
+
+    // ---- 空行 ----
+    if (/^\s*$/.test(text)) { closeList(); i += 1; continue; }
+
+    // ---- 块公式 $$ ... $$ ----
+    if (/^\s*\$\$/.test(text)) {
+      closeList();
+      const first = text.replace(/^\s*\$\$/, '');
+      const sameLine = first.match(/^(.*?)\$\$\s*$/);
+      if (sameLine) {
+        out.push(withRange(`<div class="math-block">${mathHtml(sameLine[1], true)}</div>`, cur.no));
+        i += 1;
+        continue;
+      }
+      let j = i + 1;
+      const buf = [first];
+      while (j < lines.length && !/^\s*\$\$/.test(lines[j].text)) { buf.push(lines[j].text); j += 1; }
+      const endNo = j < lines.length ? lines[j].no : lastNo;
+      let tex = buf.join('\n').replace(/\$\$\s*$/, '');
+      i = Math.min(j + 1, lines.length);
+      out.push(withRange(`<div class="math-block">${mathHtml(tex, true)}</div>`, cur.no, endNo));
+      continue;
+    }
+
+    // ---- 目录 [[toc]] ----
+    if (/^\s*\[\[toc\]\]\s*$/i.test(text)) {
+      closeList();
+      out.push(withRange(tocHtml(), cur.no));
+      i += 1;
+      continue;
+    }
+
+    // ---- 容器块 :::type arg ... ::: ----
+    const container = text.match(/^:::\s*(\w+)(?:\s+(.*))?\s*$/);
+    if (container) {
+      closeList();
+      const type = container[1].toLowerCase();
+      const arg = (container[2] || '').trim();
+      let j = i + 1;
+      const inner = [];
+      while (j < lines.length && !/^:::\s*$/.test(lines[j].text)) {
+        inner.push(lines[j]);
+        j += 1;
+      }
+      const endNo = j < lines.length ? lines[j].no : lastNo;
+      i = j + 1;
+      out.push(withRange(renderContainer(type, arg, inner, knownDates, cur.no), cur.no, endNo));
+      continue;
+    }
+
+    // ---- 表格 ----
+    if (/^\s*\|/.test(text) && i + 1 < lines.length && isTableSep(lines[i + 1].text)) {
+      closeList();
+      const header = splitRow(text);
+      const aligns = splitRow(lines[i + 1].text).map((c) => {
+        const l = c.startsWith(':');
+        const r = c.endsWith(':');
+        return l && r ? 'center' : r ? 'right' : l ? 'left' : '';
+      });
+      let j = i + 2;
+      const rows = [];
+      while (j < lines.length && /^\s*\|/.test(lines[j].text)) {
+        rows.push(splitRow(lines[j].text));
+        j += 1;
+      }
+      const endNo = lines[j - 1].no;
+      i = j;
+      out.push(withRange(tableHtml(header, aligns, rows), cur.no, endNo));
+      continue;
+    }
+
+    // ---- 标题 ----
+    const h = text.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (h) {
+      closeList();
+      const lv = h[1].length;
+      let hid = '';
+      if (renderCtx && renderCtx.headings) {
+        const hd = renderCtx.headings[renderCtx.headIndex] || null;
+        if (hd) { hid = hd.id; renderCtx.headIndex += 1; }
+      }
+      const idAttr = hid ? ` id="${hid}"` : '';
+      out.push(withRange(`<h${lv}${idAttr}>${inlineMd(h[2])}</h${lv}>`, cur.no));
+      i += 1;
+      continue;
+    }
+
+    // ---- 分隔线 ----
+    if (/^\s*(?:-{3,}|_{3,}|\*{3,})\s*$/.test(text)) {
+      closeList();
+      out.push(withRange('<hr>', cur.no));
+      i += 1;
+      continue;
+    }
+
+    // ---- 引用（内部递归解析） ----
+    if (/^\s*>/.test(text)) {
+      closeList();
+      let j = i;
+      const inner = [];
+      while (j < lines.length && /^\s*>/.test(lines[j].text)) {
+        inner.push({ no: lines[j].no, text: lines[j].text.replace(/^\s*>\s?/, '') });
+        j += 1;
+      }
+      const endNo = lines[j - 1].no;
+      i = j;
+      out.push(withRange(`<blockquote>${parseBlocks(inner, knownDates)}</blockquote>`, cur.no, endNo));
+      continue;
+    }
+
+    // ---- 列表 / 待办 ----
+    const ulm = text.match(/^\s*[-*+]\s+(.+)$/);
+    const olm = !ulm && text.match(/^\s*\d+[.)]\s+(.+)$/);
+    if (ulm || olm) {
+      const want = ulm ? 'ul' : 'ol';
+      if (listType && listType !== want) closeList();
+      if (!listType) { out.push(`<${want}>`); listType = want; }
+      if (ulm) {
+        const task = ulm[1].match(/^\[([ xX])\]\s*(.*)$/);
+        if (task) {
+          const checked = task[1].toLowerCase() === 'x';
+          out.push(withRange(
+            `<li class="task-item${checked ? ' done' : ''}">`
+            + `<label class="task-label"><input type="checkbox" class="task-check" data-line="${cur.no}"${checked ? ' checked' : ''}>`
+            + `<span class="task-text">${inlineMd(task[2])}</span></label></li>`,
+            cur.no,
+          ));
+        } else {
+          out.push(withRange(`<li>${inlineMd(ulm[1])}</li>`, cur.no));
+        }
+      } else {
+        out.push(withRange(`<li>${inlineMd(olm[1])}</li>`, cur.no));
+      }
+      i += 1;
+      continue;
+    }
+
+    // ---- 段落（保留换行） ----
+    closeList();
+    const startNo = cur.no;
+    const buf = [text];
+    i += 1;
+    while (i < lines.length && !/^\s*$/.test(lines[i].text) && !isBlockStart(lines[i].text)) {
+      buf.push(lines[i].text);
+      i += 1;
+    }
+    out.push(withRange(`<p>${buf.map(inlineMd).join('<br>')}</p>`, startNo, lines[i - 1].no));
+  }
+
+  closeList();
+  return out.join('\n');
+}
+
+function mdToHtml(text) {
+  const doc = String(text || '').split('\n').map((t, no) => ({ no, text: t.replace(/\r$/, '') }));
+
+  const dates = new Set();
+  const headings = [];
+  const footnoteDefs = [];
+  let inFence = false;
+  for (const line of doc) {
+    const t = line.text;
+    if (/^\s*```/.test(t)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    const hits = t.match(/\d{4}-\d{2}-\d{2}/g);
+    if (hits) hits.forEach((d) => dates.add(d));
+    const h = t.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (h) {
+      headings.push({ level: h[1].length, text: h[2], id: `sec-${headings.length + 1}` });
+    }
+  }
+
+  // 脚注定义行（[^1]: 内容）从正文里摘出来，统一放到文末
+  for (let idx = 0; idx < doc.length; idx += 1) {
+    const m = doc[idx].text.match(/^\[\^([^\]\s]+)\]:\s*(.*)$/);
+    if (!m) continue;
+    footnoteDefs.push({ key: m[1], text: m[2] });
+    doc[idx].text = '';
+  }
+
+  const prevCtx = renderCtx;
+  renderCtx = { headings, headIndex: 0, footnoteDefs };
+  let html;
+  try {
+    html = parseBlocks(doc, dates);
+  } finally {
+    renderCtx = prevCtx;
+  }
+
+  const used = footnoteDefs.filter((f) => html.includes(`#fn-${escapeHtml(f.key)}`));
+  if (used.length) {
+    const list = used.map((f) => `<li id="fn-${escapeHtml(f.key)}"><span class="fn-key">${escapeHtml(f.key)}</span>`
+      + `<span class="fn-text">${inlineMd(f.text)}</span></li>`).join('');
+    html += `<div class="footnotes"><div class="fn-title">脚注</div><ol>${list}</ol></div>`;
+  }
+  return html;
+}
+
+/* ================================================================
+ *  渲染侧栏 / 预览
+ * ================================================================ */
+
+/* ================================================================
+ *  侧栏树：知识库 → 分类 → 笔记
+ *  —— 目录结构即文件系统：顶层文件夹 = 知识库，子文件夹 = 分类
+ * ================================================================ */
+
+const noteBase = (id) => String(id || '').split('/').pop();
+const noteParent = (id) => (String(id || '').includes('/') ? id.slice(0, id.lastIndexOf('/')) : '');
+
+function isOpen(path) {
+  return !state.collapsed.has(path);
+}
+
+/** 把某个分类及其所有上级展开 */
+function expandTo(path) {
+  if (!path) return;
+  let acc = '';
+  let changed = false;
+  for (const part of path.split('/')) {
+    acc = acc ? `${acc}/${part}` : part;
+    if (state.collapsed.has(acc)) {
+      state.collapsed.delete(acc);
+      changed = true;
+    }
+  }
+  if (changed) persistCollapsed();
+}
+
+function toggleFolder(path) {
+  if (state.collapsed.has(path)) state.collapsed.delete(path);
+  else state.collapsed.add(path);
+  persistCollapsed();
+}
+
+/** 由分类列表 + 笔记列表拼出树 */
+function buildTree(folders, notes) {
+  const root = { path: '', name: '', children: new Map(), notes: [], count: 0 };
+
+  function ensure(pathStr) {
+    let node = root;
+    const raw = String(pathStr || '');
+    if (!raw) return node;
+    let acc = '';
+    for (const part of raw.split('/')) {
+      if (!part) continue;
+      acc = acc ? `${acc}/${part}` : part;
+      if (!node.children.has(part)) {
+        node.children.set(part, { path: acc, name: part, children: new Map(), notes: [], count: 0 });
+      }
+      node = node.children.get(part);
+    }
+    return node;
+  }
+
+  for (const f of folders) ensure(f);
+  for (const note of notes) {
+    const parent = noteParent(note.id);
+    ensure(parent).notes.push(note);
+  }
+
+  function count(node) {
+    let n = node.notes.length;
+    for (const child of node.children.values()) n += count(child);
+    node.count = n;
+    return n;
+  }
+  count(root);
+  return root;
+}
+
+/* ---------- 拖拽移动 ---------- */
+
+function clearDropHint() {
+  for (const node of el.list.querySelectorAll('.drop-target')) node.classList.remove('drop-target');
+  el.list.classList.remove('root-target');
+}
+
+function canDrop(drag, toFolder) {
+  if (!drag) return false;
+  if (drag.kind === 'note') return noteParent(drag.id) !== toFolder;
+  if (drag.id === toFolder) return false;
+  // 不能把分类塞进自己的子孙里
+  if (toFolder && toFolder.startsWith(`${drag.id}/`)) return false;
+  return noteParent(drag.id) !== toFolder;
+}
+
+function attachDragSource(row, payload) {
+  row.draggable = true;
+  row.addEventListener('dragstart', (ev) => {
+    state.drag = payload;
+    row.classList.add('dragging');
+    try {
+      ev.dataTransfer.effectAllowed = 'move';
+      ev.dataTransfer.setData('text/plain', `${payload.kind}:${payload.id}`);
+    } catch { /* 部分浏览器只允许在 drop 时读 */ }
+  });
+  row.addEventListener('dragend', () => {
+    state.drag = null;
+    row.classList.remove('dragging');
+    clearDropHint();
+  });
+}
+
+function attachDropTarget(row, getFolder) {
+  row.addEventListener('dragover', (ev) => {
+    if (!state.drag) return;
+    ev.stopPropagation();
+    if (!canDrop(state.drag, getFolder())) {
+      clearDropHint();
+      return;
+    }
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'move';
+    clearDropHint();
+    row.classList.add('drop-target');
+  });
+
+  row.addEventListener('drop', (ev) => {
+    if (!state.drag) return;
+    ev.stopPropagation();
+    if (!canDrop(state.drag, getFolder())) {
+      clearDropHint();
+      return;
+    }
+    ev.preventDefault();
+    clearDropHint();
+    handleDrop(state.drag, getFolder());
+  });
+}
+
+/** 拖到某处后：调接口移动，再把当前打开的笔记路径同步过来 */
+async function handleDrop(drag, toFolder) {
+  const where = toFolder || '未分类';
+  try {
+    if (drag.kind === 'note') {
+      const res = await api('/api/note/move', jsonPost({ id: drag.id, toFolder }));
+      if (state.currentId === drag.id) {
+        state.currentId = res.id;
+        localStorage.setItem(LS.last, res.id);
+        el.noteName.value = noteBase(res.id);
+      }
+      if (state.selectedFolder === noteParent(drag.id)) state.selectedFolder = toFolder;
+      expandTo(toFolder);
+      await refreshNotes();
+      toast(`已移动到「${where}」`);
+    } else {
+      const res = await api('/api/folder/move', jsonPost({ path: drag.id, toFolder }));
+      if (state.currentId && state.currentId.startsWith(`${drag.id}/`)) {
+        state.currentId = res.path + state.currentId.slice(drag.id.length);
+        localStorage.setItem(LS.last, state.currentId);
+        el.noteName.value = noteBase(state.currentId);
+      }
+      if (state.selectedFolder === drag.id || state.selectedFolder.startsWith(`${drag.id}/`)) {
+        state.selectedFolder = res.path + state.selectedFolder.slice(drag.id.length);
+      } else {
+        state.selectedFolder = res.path;
+      }
+      expandTo(res.path);
+      await refreshNotes();
+      toast(`分类已移动到「${where}」`);
+    }
+  } catch (err) {
+    toast(`移动失败：${err.message}`, true);
+  }
+}
+
+function noteRow(note, depth) {
+  const row = document.createElement('div');
+  row.className = 'note-item tree-note' + (note.id === state.currentId ? ' active' : '');
+  row.title = note.id;
+  row.style.paddingLeft = `${10 + depth * 16}px`;
+  if (depth > 0) {
+    row.classList.add('has-guide');
+    row.style.setProperty('--guide', `${11 + (depth - 1) * 16}px`);
+  }
+
+  const title = document.createElement('div');
+  title.className = 'note-item-title';
+  title.textContent = noteBase(note.id);
+
+  const meta = document.createElement('div');
+  meta.className = 'note-item-meta';
+  meta.textContent = `${fmtTime(note.mtime)} · ${note.size} 字`;
+
+  row.append(title, meta);
+  row.addEventListener('click', () => openNote(note.id));
+
+  attachDragSource(row, { kind: 'note', id: note.id });
+  // 拖到某篇笔记上 = 拖到它所在的分类
+  attachDropTarget(row, () => noteParent(note.id));
+  return row;
+}
+
+function folderRow(node, depth, frag) {
+  const open = isOpen(node.path);
+  const row = document.createElement('div');
+  row.className = 'tree-row'
+    + (open ? ' open' : '')
+    + (depth === 0 ? ' kb' : '')
+    + (node.path === state.selectedFolder ? ' selected' : '');
+  row.style.paddingLeft = `${4 + depth * 16}px`;
+  if (depth > 0) {
+    row.classList.add('has-guide');
+    row.style.setProperty('--guide', `${11 + (depth - 1) * 16}px`);
+  }
+
+  const arrow = document.createElement('span');
+  arrow.className = 'tree-arrow';
+  arrow.textContent = '▸';
+
+  const icon = document.createElement('span');
+  icon.className = 'tree-icon';
+  icon.textContent = depth === 0 ? '📚' : '📁';
+
+  const name = document.createElement('span');
+  name.className = 'tree-name';
+  name.textContent = node.name;
+  name.title = node.path;
+
+  const cnt = document.createElement('span');
+  cnt.className = 'tree-count';
+  cnt.textContent = node.count || '';
+
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'tree-add';
+  add.textContent = '＋';
+  add.title = '在此分类下新建笔记';
+  add.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    createNote({ folder: node.path });
+  });
+
+  row.append(arrow, icon, name, cnt, add);
+
+  row.addEventListener('click', () => {
+    state.selectedFolder = node.path;
+    toggleFolder(node.path);
+    renderList();
+  });
+
+  row.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    state.selectedFolder = node.path;
+    openFolderMenu(node.path, ev.clientX, ev.clientY);
+  });
+
+  attachDragSource(row, { kind: 'folder', id: node.path });
+  attachDropTarget(row, () => node.path);
+
+  frag.appendChild(row);
+
+  if (!open) return;
+  for (const child of [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh'))) {
+    folderRow(child, depth + 1, frag);
+  }
+  for (const note of node.notes) frag.appendChild(noteRow(note, depth + 1));
+}
+
+function setDocTitle(id) {
+  document.title = id ? noteBase(id) : 'NoteBook';
+}
+
+function renderList() {
+  const q = el.search.value.trim().toLowerCase();
+  const items = state.notes.filter((n) => !q
+    || n.id.toLowerCase().includes(q)
+    || (n.preview || '').toLowerCase().includes(q));
+
+  const tree = buildTree(state.folders, items);
+
+  el.list.textContent = '';
+  if (items.length || tree.children.size) {
+    el.listEmpty.hidden = true;
+  } else {
+    el.listEmpty.hidden = false;
+    el.listEmpty.textContent = state.notes.length || state.folders.length
+      ? '没有匹配的笔记'
+      : '还没有笔记，点左上角 ＋ 新建';
+  }
+
+  const frag = document.createDocumentFragment();
+  // 没有归类的笔记放最上面，下面才是知识库树
+  for (const note of tree.notes) frag.appendChild(noteRow(note, 0));
+  for (const child of [...tree.children.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh'))) {
+    folderRow(child, 0, frag);
+  }
+  el.list.appendChild(frag);
+
+  el.noteCount.textContent = `${state.notes.length} 篇`;
+  setDocTitle(state.currentId);
+}
+
+/* 拖到列表空白处 = 移到根目录（未分类） */
+el.list.addEventListener('dragover', (ev) => {
+  if (!canDrop(state.drag, '')) return;
+  ev.preventDefault();
+  ev.dataTransfer.dropEffect = 'move';
+  if (!el.list.classList.contains('root-target')) {
+    clearDropHint();
+    el.list.classList.add('root-target');
+  }
+});
+
+el.list.addEventListener('dragleave', (ev) => {
+  if (!el.list.contains(ev.relatedTarget)) el.list.classList.remove('root-target');
+});
+
+el.list.addEventListener('drop', (ev) => {
+  if (!canDrop(state.drag, '')) return;
+  ev.preventDefault();
+  clearDropHint();
+  handleDrop(state.drag, '');
+});
+
+let mermaidThemeApplied = null;
+let mermaidTimer = null;
+
+function mermaidThemeName() {
+  return document.documentElement.dataset.theme === 'light' ? 'default' : 'dark';
+}
+
+function ensureMermaidInit() {
+  if (window.mermaidReady) return true;
+  if (!window.mermaid || typeof window.mermaid.run !== 'function') return false;
+  const theme = mermaidThemeName();
+  try {
+    window.mermaid.initialize({
+      startOnLoad: false,
+      theme,
+      securityLevel: 'strict',
+      suppressErrors: true,
+      fontFamily: '-apple-system, "Segoe UI", "Microsoft YaHei", sans-serif',
+    });
+  } catch {
+    return false;
+  }
+  mermaidThemeApplied = theme;
+  window.mermaidReady = true;
+  return true;
+}
+
+function renderMermaidInPreview() {
+  const nodes = Array.from(el.preview.querySelectorAll('.mermaid'));
+  if (!nodes.length) return;
+  if (!ensureMermaidInit()) return;
+  nodes.forEach((n) => n.removeAttribute('data-processed'));
+  try {
+    window.mermaid.run({ nodes }).catch(() => {});
+  } catch { /* 渲染失败时保留源码 */ }
+}
+
+/** 打字时不断重置，停手 140ms 才真正画图，避免每敲一个字都重排 */
+function scheduleMermaid() {
+  if (!el.preview.querySelector('.mermaid')) return;
+  clearTimeout(mermaidTimer);
+  mermaidTimer = setTimeout(renderMermaidInPreview, 140);
+}
+
+function renderPreview() {
+  if (blockEditState) return;   // 正在就地编辑时不要重绘，否则编辑框会被冲掉
+  knownNotes = new Set(state.notes.map((n) => n.id));
+  if (state.currentId) knownNotes.add(state.currentId);
+  el.preview.innerHTML = mdToHtml(el.editor.value);
+  scheduleMermaid();
+  if (state.calZoomLine !== null) syncCalZoom();
+  if (searchQuery) highlightPreviewQuery(false);
+}
+
+function updateWordCount() {
+  const count = el.editor.value.replace(/\s/g, '').length;
+  el.wordCount.textContent = `${count} 字`;
+}
+
+function schedulePreview() {
+  clearTimeout(state.previewTimer);
+  state.previewTimer = setTimeout(renderPreview, 90);
+}
+
+function showWorkspace(show) {
+  el.welcome.hidden = show;
+  el.workspace.hidden = !show;
+}
+
+/** 统一的"内容变更"入口（键盘输入与程序修改共用） */
+function markEdited() {
+  if (!state.currentId) return;
+  state.editSeq += 1;
+  setStatus('编辑中…', 'dirty');
+  updateWordCount();
+  schedulePreview();
+  scheduleSave();
+}
+
+/** 程序化改写正文并保持光标位置 */
+function applyText(newValue, caret) {
+  el.editor.value = newValue;
+  if (Array.isArray(caret)) {
+    el.editor.setSelectionRange(caret[0], caret[1]);
+  } else if (typeof caret === 'number') {
+    el.editor.setSelectionRange(caret, caret);
+  }
+  markEdited();
+}
+
+/* ================================================================
+ *  笔记数据操作
+ * ================================================================ */
+
+async function refreshNotes() {
+  try {
+    state.notes = await api('/api/notes');
+  } catch (err) {
+    state.notes = [];
+    setStatus('无法连接本地服务', 'error');
+    toast(`无法连接本地服务：${err.message}`, true);
+  }
+  try {
+    const res = await api('/api/folders');
+    state.folders = Array.isArray(res && res.folders) ? res.folders : [];
+  } catch {
+    state.folders = [];
+  }
+  renderList();
+}
+
+async function openNote(id, { focus = false } = {}) {
+  if (state.currentId === id) {
+    if (focus) el.editor.focus();
+    return;
+  }
+  await flushSave();
+  closeCalZoom();
+
+  let data;
+  try {
+    data = await api(`/api/note?id=${encodeURIComponent(id)}`);
+  } catch (err) {
+    toast(`打开失败：${err.message}`, true);
+    await refreshNotes();
+    return;
+  }
+
+  state.currentId = id;
+  state.editSeq = 0;
+  state.savedSeq = 0;
+  clearSearchHighlight();
+  searchQuery = '';
+  state.fileStat = typeof data.mtime === 'number' ? { mtime: data.mtime } : null;
+  state.selectedFolder = noteParent(id);
+  el.editor.value = data.content;
+  el.noteName.value = noteBase(id);
+  el.savedAt.textContent = fmtTime(data.mtime);
+  localStorage.setItem(LS.last, id);
+  expandTo(state.selectedFolder);
+
+  showWorkspace(true);
+  renderPreview();
+  updateWordCount();
+  renderList();
+  setStatus('已打开');
+
+  if (focus) {
+    el.editor.focus();
+    const end = el.editor.value.length;
+    el.editor.setSelectionRange(end, end);
+  }
+}
+
+async function createNote(opts = {}) {
+  await flushSave();
+  const folder = typeof opts.folder === 'string' ? opts.folder : state.selectedFolder;
+  try {
+    const name = folder ? `${folder}/未命名笔记` : '未命名笔记';
+    const res = await api('/api/notes', jsonPost({ content: '', name }));
+    state.selectedFolder = folder;
+    expandTo(folder);
+    await refreshNotes();
+    await openNote(res.id, { focus: true });
+    el.noteName.select();
+    toast('已新建笔记');
+  } catch (err) {
+    toast(`新建失败：${err.message}`, true);
+  }
+}
+
+/** 从 [[双链]] 点进来时，按名字新建 */
+async function createNamedNote(name) {
+  await flushSave();
+  try {
+    const res = await api('/api/notes', jsonPost({ name, content: `# ${name}\n\n` }));
+    await refreshNotes();
+    await openNote(res.id, { focus: true });
+    setStatus(`已新建《${res.id}》`, 'ok');
+    toast(`《${name}》不存在，已新建`);
+  } catch (err) {
+    toast(`新建失败：${err.message}`, true);
+  }
+}
+
+async function deleteNote() {
+  if (!state.currentId) return;
+  const id = state.currentId;
+	if (!window.confirm(`确定删除《${id}》吗？\n\n笔记会被移动到 notes\\.trash 目录，可以手动找回。`)) return;
+
+  clearTimeout(state.saveTimer);
+  try {
+    await api(`/api/note?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    localStorage.removeItem(LS.last);
+    state.currentId = null;
+    state.editSeq = 0;
+    state.savedSeq = 0;
+    await refreshNotes();
+
+    if (state.notes.length) {
+      await openNote(state.notes[0].id);
+    } else {
+      showWorkspace(false);
+      el.search.value = '';
+    }
+    toast('已删除');
+  } catch (err) {
+    toast(`删除失败：${err.message}`, true);
+  }
+}
+
+async function renameNote() {
+  if (!state.currentId) return;
+  const parent = noteParent(state.currentId);
+  const base = noteBase(state.currentId);
+  const want = el.noteName.value.trim();
+  if (!want || want === base) {
+    el.noteName.value = base;
+    return;
+  }
+
+  await flushSave();
+  const oldId = state.currentId;
+  const newId = parent ? `${parent}/${want}` : want;
+  try {
+    const res = await api('/api/note/rename', jsonPost({ id: oldId, name: newId }));
+    state.currentId = res.id;
+    localStorage.setItem(LS.last, res.id);
+    await refreshNotes();
+    el.noteName.value = noteBase(res.id);
+    setStatus('已重命名');
+    toast('已重命名为 ' + res.id);
+  } catch (err) {
+    el.noteName.value = base;
+    toast(`重命名失败：${err.message}`, true);
+    el.noteName.select();
+  }
+}
+
+/* ================================================================
+ *  分类操作 + 通用输入浮层
+ * ================================================================ */
+
+let askResolve = null;
+
+function askText({ title = '请输入', value = '', placeholder = '', hint = '', okText = '确定' } = {}) {
+  return new Promise((resolve) => {
+    askResolve = resolve;
+    el.askTitle.textContent = title;
+    el.askInput.value = value;
+    el.askInput.placeholder = placeholder;
+    el.askHint.textContent = hint;
+    el.askOk.textContent = okText;
+    el.askMask.hidden = false;
+    el.askInput.focus();
+    el.askInput.select();
+  });
+}
+
+function closeAsk(value) {
+  el.askMask.hidden = true;
+  const fn = askResolve;
+  askResolve = null;
+  if (fn) fn(value);
+}
+
+el.askOk.addEventListener('click', () => {
+  const v = el.askInput.value.trim();
+  if (!v) {
+    el.askHint.textContent = '名字不能为空';
+    return;
+  }
+  closeAsk(v);
+});
+el.askCancel.addEventListener('click', () => closeAsk(null));
+el.askMask.addEventListener('mousedown', (ev) => {
+  if (ev.target === el.askMask) closeAsk(null);
+});
+el.askInput.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    el.askOk.click();
+  } else if (ev.key === 'Escape') {
+    ev.preventDefault();
+    closeAsk(null);
+  }
+});
+
+/** 新建分类：level 1 = 顶级知识库，2 = 当前分类下的子分类 */
+async function newFolder(level) {
+  const prefix = level === 1 ? '' : state.selectedFolder;
+  const name = await askText({
+    title: prefix ? `在「${prefix}」下新建分类` : (level === 1 ? '新建知识库' : '新建分类'),
+    placeholder: level === 1 ? '例如：项目文档' : '例如：技术方案',
+    hint: '可用 / 一次建多级，例如 硬件/相机',
+    okText: '创建',
+  });
+  if (!name) return;
+  try {
+    const full = prefix ? `${prefix}/${name}` : name;
+    const res = await api('/api/folder', jsonPost({ path: full }));
+    state.selectedFolder = res.path;
+    expandTo(res.path);
+    await refreshNotes();
+    toast(`已创建「${res.path}」`);
+  } catch (err) {
+    toast(`创建失败：${err.message}`, true);
+  }
+}
+
+async function renameFolderPath(path) {
+  const base = noteBase(path);
+  const parent = noteParent(path);
+  const name = await askText({
+    title: '重命名分类',
+    value: base,
+    hint: `当前路径：${path}`,
+    okText: '保存',
+  });
+  if (!name || name === base) return;
+  const to = parent ? `${parent}/${name}` : name;
+  try {
+    const res = await api('/api/folder/rename', jsonPost({ path, name: to }));
+    if (state.currentId && state.currentId.startsWith(`${path}/`)) {
+      state.currentId = res.path + state.currentId.slice(path.length);
+    }
+    if (state.selectedFolder === path || state.selectedFolder.startsWith(`${path}/`)) {
+      state.selectedFolder = res.path + state.selectedFolder.slice(path.length);
+    }
+    expandTo(res.path);
+    await refreshNotes();
+    if (state.currentId) el.noteName.value = noteBase(state.currentId);
+    toast(`已重命名为「${res.path}」`);
+  } catch (err) {
+    toast(`重命名失败：${err.message}`, true);
+  }
+}
+
+async function deleteFolderPath(path) {
+  if (!window.confirm(`确定删除分类「${path}」吗？\n\n里面的笔记会被移到 notes\\.trash 回收站，可以手动找回。`)) return;
+  try {
+    const res = await api(`/api/folder?path=${encodeURIComponent(path)}`, { method: 'DELETE' });
+    if (state.currentId && (state.currentId === '' || state.currentId.startsWith(`${path}/`))) {
+      localStorage.removeItem(LS.last);
+      state.currentId = null;
+      state.editSeq = 0;
+      state.savedSeq = 0;
+      showWorkspace(false);
+    }
+    if (state.selectedFolder === path || state.selectedFolder.startsWith(`${path}/`)) {
+      state.selectedFolder = noteParent(path);
+    }
+    await refreshNotes();
+    toast(`已删除分类，${res.moved} 篇笔记移入回收站`);
+  } catch (err) {
+    toast(`删除失败：${err.message}`, true);
+  }
+}
+
+let folderMenuPath = '';
+
+function openFolderMenu(path, x, y) {
+  folderMenuPath = path;
+  el.folderMenu.hidden = false;
+  const w = 150;
+  const h = 112;
+  el.folderMenu.style.left = `${Math.max(6, Math.min(x, window.innerWidth - w - 8))}px`;
+  el.folderMenu.style.top = `${Math.max(6, Math.min(y, window.innerHeight - h - 8))}px`;
+}
+
+function closeFolderMenu() {
+  el.folderMenu.hidden = true;
+}
+
+el.folderMenu.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-folder]');
+  if (!btn) return;
+  ev.stopPropagation();
+  const act = btn.dataset.folder;
+  const path = folderMenuPath;
+  closeFolderMenu();
+  if (act === 'rename') await renameFolderPath(path);
+  else if (act === 'new-note') await createNote({ folder: path });
+  else if (act === 'delete') await deleteFolderPath(path);
+});
+
+/* ---------- 左上角 ＋ 菜单 ---------- */
+
+function closeNewMenu() {
+  el.newMenu.hidden = true;
+}
+
+el.btnNew.addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  el.newMenu.hidden = !el.newMenu.hidden;
+});
+
+el.newMenu.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-new]');
+  if (!btn) return;
+  ev.stopPropagation();
+  closeNewMenu();
+  const kind = btn.dataset.new;
+  if (kind === 'note') await createNote();
+  else if (kind === 'kb') await newFolder(1);
+  else await newFolder(2);
+});
+
+document.addEventListener('click', () => {
+  if (!el.newMenu.hidden) closeNewMenu();
+  if (!el.folderMenu.hidden) closeFolderMenu();
+});
+
+window.addEventListener('resize', () => { closeFolderMenu(); closeInsertMenu(); });
+
+/* ================================================================
+ *  保存（版本号 scheme：editSeq / savedSeq）
+ * ================================================================ */
+
+function scheduleSave() {
+  clearTimeout(state.saveTimer);
+  state.saveTimer = setTimeout(() => { saveNow(); }, 700);
+}
+
+async function saveNow() {
+  clearTimeout(state.saveTimer);
+  if (!state.currentId) return;
+  if (state.savingPromise) {
+    try { await state.savingPromise; } catch { /* 上一轮失败，继续走本轮 */ }
+  }
+  if (state.editSeq === state.savedSeq) return;
+
+  const id = state.currentId;
+  const seq = state.editSeq;
+  const content = el.editor.value;
+
+  /* 写盘前先确认磁盘没被别人改过，避免默默覆盖 */
+  if (!(await guardAgainstExternalChange(id))) {
+    setStatus('磁盘版本已变化，等你处理', 'error');
+    return;
+  }
+
+  setStatus('保存中…', 'dirty');
+
+  state.savingPromise = (async () => {
+    const saved = await api(`/api/note?id=${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content }),
+    });
+    state.savedSeq = Math.max(state.savedSeq, seq);
+    state.lastSaveAt = Date.now();
+    if (saved && typeof saved.mtime === 'number' && state.currentId === id) {
+      state.fileStat = { mtime: saved.mtime };
+    }
+
+    if (state.currentId === id) {
+      el.savedAt.textContent = fmtNow();
+      if (state.editSeq === seq) setStatus('已保存', 'ok');
+      else setStatus('编辑中…', 'dirty');
+    }
+
+    const item = state.notes.find((n) => n.id === id);
+    if (item) {
+      item.mtime = Date.now();
+      item.size = content.length;
+      item.preview = content.replace(/\s+/g, ' ').trim().slice(0, 90);
+      renderList();
+    }
+  })();
+
+  try {
+    await state.savingPromise;
+  } catch (err) {
+    setStatus('保存失败', 'error');
+    toast(`保存失败：${err.message}`, true);
+  } finally {
+    state.savingPromise = null;
+  }
+}
+
+async function flushSave() {
+  clearTimeout(state.saveTimer);
+  if (state.currentId && state.editSeq !== state.savedSeq) {
+    await saveNow();
+  }
+  if (state.savingPromise) {
+    try { await state.savingPromise; } catch { /* 忽略 */ }
+  }
+}
+
+/* ================================================================
+ *  外部改动检测：文件被 VSCode / Typora / 别处改过
+ * ================================================================ */
+
+let conflictProbeBusy = false;
+
+/** 保存前、以及每 2.5 秒各查一次磁盘 mtime；发现不一致就弹选择框 */
+async function guardAgainstExternalChange(id) {
+  if (!state.fileStat) return true;
+  if (Date.now() - state.conflictCheckedAt < 3000) return true;
+  state.conflictCheckedAt = Date.now();
+  try {
+    const st = await api(`/api/note/stat?id=${encodeURIComponent(id)}`);
+    if (!st || typeof st.mtime !== 'number') return true;
+    if (Math.abs(st.mtime - state.fileStat.mtime) > 1) {
+      showConflict(id, st.mtime);
+      return false;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+async function checkExternalChange() {
+  if (conflictProbeBusy || state.conflictOpen) return;
+  const id = state.currentId;
+  if (!id || !state.fileStat) return;
+  if (state.savingPromise) return;
+  if (Date.now() - state.lastSaveAt < 800) return;
+  conflictProbeBusy = true;
+  try {
+    const st = await api(`/api/note/stat?id=${encodeURIComponent(id)}`);
+    if (!st || typeof st.mtime !== 'number') return;
+    if (state.currentId !== id) return;
+    if (Math.abs(st.mtime - state.fileStat.mtime) > 1) showConflict(id, st.mtime);
+  } catch {
+    /* 读不到（可能已被删），刷新列表时自然消失 */
+  } finally {
+    conflictProbeBusy = false;
+  }
+}
+
+function showConflict(id, diskMtime) {
+  if (state.conflictOpen) return;
+  state.conflictOpen = true;
+  state.conflictId = id;
+  state.conflictDiskMtime = diskMtime;
+  const dirty = state.editSeq !== state.savedSeq;
+  el.conflictText.innerHTML = `《<b>${escapeHtml(noteBase(id))}</b>》磁盘上的版本改于 <code>${fmtTime(diskMtime)}</code>，`
+    + (dirty
+      ? '而你在软件里还有没保存的改动。<br>「保留我这份」会先把磁盘上的版本另存为一篇 conflict 笔记，再写入你的内容。'
+      : '软件里显示的是打开时读到的版本。<br>选「重新加载」以磁盘为准。');
+  el.conflict.hidden = false;
+}
+
+function closeConflict() {
+  el.conflict.hidden = true;
+  state.conflictOpen = false;
+  state.conflictId = null;
+}
+
+/** 重新加载：以磁盘版本为准，放弃编辑器里的内容 */
+async function reloadCurrentFromDisk() {
+  const id = state.currentId;
+  if (!id) return;
+  try {
+    const data = await api(`/api/note?id=${encodeURIComponent(id)}`);
+    clearTimeout(state.saveTimer);
+    state.editSeq = 0;
+    state.savedSeq = 0;
+    el.editor.value = data.content;
+    state.fileStat = { mtime: data.mtime };
+    el.savedAt.textContent = fmtTime(data.mtime);
+    renderPreview();
+    updateWordCount();
+    setStatus('已加载磁盘版本', 'ok');
+    toast('已重新加载磁盘上的版本');
+  } catch (err) {
+    toast(`重新加载失败：${err.message}`, true);
+  }
+}
+
+/** 保留我这份：先备份磁盘版本，再把编辑器内容写回原文件 */
+async function keepMineOverDisk() {
+  const id = state.currentId;
+  if (!id) return;
+  try {
+    const backup = await api('/api/note/backup', jsonPost({ id }));
+    const saved = await api(`/api/note?id=${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: el.editor.value }),
+    });
+    state.savedSeq = state.editSeq;
+    state.lastSaveAt = Date.now();
+    if (saved && typeof saved.mtime === 'number') state.fileStat = { mtime: saved.mtime };
+    el.savedAt.textContent = fmtNow();
+    setStatus('已保存', 'ok');
+    await refreshNotes();
+    toast(`已保留你的版本，磁盘上的版本备份为《${backup.id}》`);
+  } catch (err) {
+    toast(`处理失败：${err.message}`, true);
+  }
+}
+
+el.conflictIgnore.addEventListener('click', () => {
+  const id = state.conflictId;
+  const diskMtime = state.conflictDiskMtime;
+  closeConflict();
+  if (id && state.currentId === id && typeof diskMtime === 'number') {
+    state.fileStat = { mtime: diskMtime };
+    toast('已忽略这次的改动；下次自动保存会覆盖磁盘版本', true);
+  }
+});
+
+el.conflictReload.addEventListener('click', () => {
+  closeConflict();
+  reloadCurrentFromDisk();
+});
+
+el.conflictKeep.addEventListener('click', () => {
+  closeConflict();
+  keepMineOverDisk();
+});
+
+setInterval(() => { checkExternalChange(); }, 2500);
+window.addEventListener('focus', () => { setTimeout(checkExternalChange, 250); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) setTimeout(checkExternalChange, 250);
+});
+
+/* ================================================================
+ *  插入模板 / 图片
+ * ================================================================ */
+
+const SNIPPETS = {
+  table: [
+    '',
+    '| 列 1 | 列 2 | 列 3 |',
+    '| --- | :---: | ---: |',
+    '| 内容 | 内容 | 内容 |',
+    '| 内容 | 内容 | 内容 |',
+    '',
+  ].join('\n'),
+  todo: ['', '- [ ] 待办事项一', '- [ ] 待办事项二', ''].join('\n'),
+  callout: ['', '::: tip 提示', '在这里写提示内容，支持 **加粗**、列表等 Markdown。', ':::', ''].join('\n'),
+  fold: ['', '::: fold 点击展开', '默认收起的内容放在这里。', ':::', ''].join('\n'),
+  calendar: ['', '::: calendar', ':::', ''].join('\n'),
+  mermaid: ['', '```mermaid', 'flowchart LR', '    A[开始] --> B{判断}', '    B -->|是| C[处理]', '    B -->|否| D[结束]', '```', ''].join('\n'),
+  toc: ['', '[[toc]]', ''].join('\n'),
+  hr: ['', '---', ''].join('\n'),
+  math: ['', '行内公式 $E = mc^2$ 就这样写。', ''].join('\n'),
+  mathblock: [
+    '',
+    '$$',
+    '\\sigma = \\sqrt{\\frac{1}{N}\\sum_{i=1}^{N}(x_i - \\bar{x})^2}',
+    '$$',
+    '',
+  ].join('\n'),
+  cols: [
+    '',
+    '::: cols',
+    '**左栏**',
+    '左边的内容。',
+    '',
+    '---split---',
+    '',
+    '**右栏**',
+    '右边的内容。',
+    ':::',
+    '',
+  ].join('\n'),
+  grid: ['', '::: grid 2', '![](assets/左图.png)', '![](assets/右图.png)', ':::', ''].join('\n'),
+  file: ['', '!file[标定数据.zip](assets/data.zip)', ''].join('\n'),
+  timeline: [
+    '',
+    '::: timeline',
+    '- 2026-11-10 | 阶段一 | 完成了什么',
+    '- 2026-11-20 | 阶段二 | 又做了什么',
+    ':::',
+    '',
+  ].join('\n'),
+  steps: ['', '::: steps', '- 第一步 | 说明文字', '- 第二步 | 说明文字', '- 第三步 | 说明文字', ':::', ''].join('\n'),
+  badge: ['', '状态：[!通过] / [!待验证:orange] / [!废弃:red]', ''].join('\n'),
+  progress: ['', '标定进度 {{60%|内参}} 剩余 {{40%|外参}}', ''].join('\n'),
+  footnote: ['', '这句话有出处。[^1]', '', '[^1]: 出处写在这里，导出时会留在文末。', ''].join('\n'),
+  video: ['', '!video[演示视频](assets/demo.mp4)', ''].join('\n'),
+  pdf: ['', '!pdf[技术方案](assets/plan.pdf)', ''].join('\n'),
+  link: ['', '::: link 参考资料 https://example.com', ':::', ''].join('\n'),
+};
+
+/* 流程图按点击次数轮换模板：流程图 / 时序图 / 甘特图 / 思维导图 */
+const MERMAID_TEMPLATES = [
+  ['', '```mermaid', 'flowchart LR', '    A[开始] --> B{判断}', '    B -->|是| C[处理]', '    B -->|否| D[结束]', '```', ''].join('\n'),
+  ['', '```mermaid', 'sequenceDiagram', '    参与者A->>参与者B: 请求', '    参与者B-->>参与者A: 应答', '```', ''].join('\n'),
+  ['', '```mermaid', 'gantt', '    title 项目排期', '    dateFormat YYYY-MM-DD', '    section 阶段一', '    需求 :a1, 2026-11-01, 7d', '    开发 :a2, after a1, 10d', '```', ''].join('\n'),
+  ['', '```mermaid', 'mindmap', '  root((主题))', '    分支一', '      细节', '    分支二', '```', ''].join('\n'),
+];
+let mermaidSeq = 0;
+
+function insertSnippet(snippet) {
+  const value = el.editor.value;
+  const start = el.editor.selectionStart;
+  const end = el.editor.selectionEnd;
+  const prefix = start > 0 && value[start - 1] !== '\n' ? '\n' : '';
+  const next = value.slice(0, start) + prefix + snippet + value.slice(end);
+  applyText(next, start + prefix.length + snippet.length);
+  el.editor.focus();
+}
+
+async function uploadImageFile(file) {
+  if (!file || !file.type.startsWith('image/')) return null;
+  setStatus('上传图片…', 'dirty');
+  try {
+    const resp = await fetch('/api/assets', {
+      method: 'POST',
+      headers: { 'Content-Type': file.type },
+      body: file,
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok) throw new Error((data && data.error) || `上传失败 ${resp.status}`);
+    setStatus('已保存图片', 'ok');
+    return data;
+  } catch (err) {
+    setStatus('');
+    toast(`图片上传失败：${err.message}`, true);
+    return null;
+  }
+}
+
+async function insertImage(file) {
+  const data = await uploadImageFile(file);
+  if (!data) return;
+  // 剪贴板来的图片 name 常常是 image.png / blob，换成有意义的名字
+  const raw = String((file && file.name) || '').replace(/\.(png|jpe?g|gif|webp|bmp|svg)$/i, '');
+  const alt = !raw || /^(image|blob|paste|图片|截图)$/i.test(raw)
+    ? `截图 ${fmtClock(Date.now()).slice(5, 16)}`
+    : raw;
+  const markdown = `![${alt}](${data.path})`;
+  const value = el.editor.value;
+  const start = el.editor.selectionStart;
+  let prefix = '';
+  if (start > 0 && value[start - 1] !== '\n') prefix = '\n\n';
+  applyText(value.slice(0, start) + prefix + markdown + '\n' + value.slice(start), start + prefix.length + markdown.length + 1);
+  el.editor.focus();
+}
+
+/* ================================================================
+ *  抽屉（大纲 / 回收站）
+ * ================================================================ */
+
+let drawerMode = 'outline';
+
+function openDrawer(mode) {
+  drawerMode = mode;
+  el.drawer.hidden = false;
+  el.drawer.classList.toggle('wide', mode === 'activity');
+  el.drawer.classList.toggle('history', mode === 'history' || mode === 'todo');
+  const titles = { trash: '回收站', activity: '写作热力图', history: '历史版本', todo: '全部待办', outline: '大纲' };
+  el.drawerTitle.textContent = titles[mode] || '大纲';
+  if (mode === 'trash') renderTrash();
+  else if (mode === 'activity') renderActivity();
+  else if (mode === 'history') renderHistory();
+  else if (mode === 'todo') renderTodos();
+  else renderOutline();
+}
+
+function closeDrawer() {
+  el.drawer.hidden = true;
+  el.drawer.classList.remove('wide');
+  el.drawer.classList.remove('history');
+}
+/* ---------- 写作热力图 ---------- */
+
+const HEAT_WEEK_NAMES = ['一', '二', '三', '四', '五', '六', '日'];
+
+function heatLevel(day) {
+  if (!day || !day.n) return 0;
+  if (day.chars >= 3000 || day.n >= 4) return 4;
+  if (day.chars >= 1500 || day.n >= 3) return 3;
+  if (day.chars >= 500 || day.n >= 2) return 2;
+  return 1;
+}
+
+function fmtChars(n) {
+  if (n >= 10000) return `${(n / 10000).toFixed(1)} 万`;
+  return String(n);
+}
+
+function heatDayLabel(d) {
+  const date = new Date(`${d}T00:00:00`);
+  const week = HEAT_WEEK_NAMES[(date.getDay() + 6) % 7];
+  return `${date.getMonth() + 1}月${date.getDate()}日 周${week}`;
+}
+
+async function renderActivity() {
+  el.drawerBody.textContent = '';
+  const loading = document.createElement('div');
+  loading.className = 'drawer-empty';
+  loading.textContent = '统计中…';
+  el.drawerBody.appendChild(loading);
+
+  let data;
+  try {
+    data = await api('/api/activity');
+  } catch (err) {
+    el.drawerBody.textContent = `加载失败：${err.message}`;
+    return;
+  }
+  el.drawerBody.textContent = '';
+  state.activity = data;
+
+  /* 摘要 */
+  const sum = document.createElement('div');
+  sum.className = 'heat-summary';
+  sum.innerHTML = `<span><b>${data.total.notes}</b>篇笔记</span>`
+    + `<span><b>${fmtChars(data.total.chars)}</b>字（最近一年改动过的）</span>`
+    + `<span><b>${data.total.activeDays}</b>天有写作</span>`;
+  el.drawerBody.appendChild(sum);
+
+  /* 把日期铺成「列 = 周，行 = 周一…周日」 */
+  const first = new Date(`${data.days[0].d}T00:00:00`);
+  const lead = (first.getDay() + 6) % 7;
+  const cells = [];
+  for (let i = 0; i < lead; i += 1) cells.push(null);
+  data.days.forEach((d) => cells.push(d));
+  while (cells.length % 7) cells.push(null);
+
+  const scroll = document.createElement('div');
+  scroll.className = 'heat-scroll';
+
+  const inner = document.createElement('div');
+  inner.className = 'heat-wrap';
+
+  const weekCount = cells.length / 7;
+
+  /* 月份标签（列上方，与网格同一套列宽对齐） */
+  const monthRow = document.createElement('div');
+  monthRow.className = 'heat-months';
+  monthRow.style.gridTemplateColumns = `repeat(${weekCount}, minmax(0, 1fr))`;
+  let lastMonth = -1;
+  let lastLabelCol = -99;
+  for (let i = 0; i < cells.length; i += 7) {
+    const week = cells.slice(i, i + 7);
+    const sample = week.find((c) => c);
+    const span = document.createElement('span');
+    const col = i / 7;
+    if (sample) {
+      const month = new Date(`${sample.d}T00:00:00`).getMonth();
+      if (month !== lastMonth) {
+        lastMonth = month;
+        if (col - lastLabelCol >= 3) {
+          span.textContent = `${month + 1}月`;
+          lastLabelCol = col;
+        }
+      }
+    }
+    monthRow.appendChild(span);
+  }
+  inner.appendChild(monthRow);
+
+  /* 主体：星期列 + 网格 */
+  const body = document.createElement('div');
+  body.className = 'heat-body';
+
+  const wk = document.createElement('div');
+  wk.className = 'heat-weekdays';
+  for (let r = 0; r < 7; r += 1) {
+    const s = document.createElement('span');
+    s.textContent = r === 0 ? '一' : (r === 2 ? '三' : (r === 4 ? '五' : ''));
+    wk.appendChild(s);
+  }
+  body.appendChild(wk);
+
+  const grid = document.createElement('div');
+  grid.className = 'heat-grid';
+  grid.style.gridTemplateColumns = `repeat(${weekCount}, minmax(0, 1fr))`;
+  for (let i = 0; i < cells.length; i += 7) {
+    const col = document.createElement('div');
+    col.className = 'heat-col';
+    for (const day of cells.slice(i, i + 7)) {
+      const cell = document.createElement('div');
+      cell.className = 'heat-cell';
+      if (!day) {
+        cell.classList.add('heat-future');
+        col.appendChild(cell);
+        continue;
+      }
+      const level = heatLevel(day);
+      cell.dataset.level = String(level);
+      cell.dataset.date = day.d;
+      cell.title = `${heatDayLabel(day.d)} · ${day.n ? `${day.n} 篇 · ${day.chars} 字` : '没写东西'}`;
+      cell.addEventListener('click', () => selectHeatDay(day.d, cell));
+      col.appendChild(cell);
+    }
+    grid.appendChild(col);
+  }
+  body.appendChild(grid);
+  inner.appendChild(body);
+  scroll.appendChild(inner);
+  el.drawerBody.appendChild(scroll);
+
+  /* 图例 */
+  const legend = document.createElement('div');
+  legend.className = 'heat-legend';
+  legend.innerHTML = '<span>少</span>'
+    + [0, 1, 2, 3, 4].map((lv) => `<i data-level="${lv}"></i>`).join('')
+    + '<span>多</span>';
+  el.drawerBody.appendChild(legend);
+
+  /* 当天明细容器 */
+  const dayBox = document.createElement('div');
+  dayBox.id = 'heat-day-box';
+  el.drawerBody.appendChild(dayBox);
+
+  selectHeatDay(data.today, null);
+}
+
+function selectHeatDay(dateStr, cellEl) {
+  const box = document.getElementById('heat-day-box');
+  if (!box) return;
+  const drawer = el.drawerBody;
+  drawer.querySelectorAll('.heat-cell.heat-selected').forEach((n) => n.classList.remove('heat-selected'));
+  if (cellEl) cellEl.classList.add('heat-selected');
+
+  const ids = (state.activity && state.activity.notes[dateStr]) || [];
+  const notes = state.notes.filter((n) => ids.includes(n.id));
+
+  box.textContent = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'heat-day';
+  const head = document.createElement('div');
+  head.className = 'heat-day-head';
+  head.innerHTML = `<b>${heatDayLabel(dateStr)}</b><span>${ids.length ? `${ids.length} 篇改动` : '这天没有改动'}</span>`;
+  wrap.appendChild(head);
+
+  if (!ids.length) {
+    const empty = document.createElement('div');
+    empty.className = 'heat-empty';
+    empty.textContent = '换一天点点看，或者今天写两句？';
+    wrap.appendChild(empty);
+  } else {
+    const list = document.createElement('div');
+    list.className = 'heat-day-list';
+    for (const note of notes) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'heat-note';
+      btn.innerHTML = `<span>${escapeHtml(noteBase(note.id))}</span><small>${fmtChars(note.size)} 字</small>`;
+      btn.title = note.id;
+      btn.addEventListener('click', () => {
+        closeDrawer();
+        openNote(note.id, { focus: true });
+      });
+      list.appendChild(btn);
+    }
+    wrap.appendChild(list);
+  }
+  box.appendChild(wrap);
+}
+
+function buildOutline() {
+  const lines = el.editor.value.split('\n');
+  const items = [];
+  let inFence = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const text = lines[i];
+    if (/^\s*```/.test(text)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    const m = text.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (m) items.push({ level: m[1].length, text: m[2].trim(), line: i });
+  }
+  return items;
+}
+
+function renderOutline() {
+  const items = buildOutline();
+  el.drawerBody.textContent = '';
+  if (!items.length) {
+    el.drawerBody.innerHTML = '<div class="drawer-empty">这篇笔记还没有标题。<br>用 <code>## 标题</code> 开头的行会出现在这里。</div>';
+    return;
+  }
+  for (const item of items) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `outline-item level-${item.level}`;
+    btn.textContent = item.text;
+    btn.title = item.text;
+    btn.addEventListener('click', () => jumpToLine(item.line));
+    el.drawerBody.appendChild(btn);
+  }
+}
+
+/** 把光标放到指定行：textarea 会自动滚动到光标位置 */
+function jumpToLine(lineNo) {
+  const lines = el.editor.value.split('\n');
+  let pos = 0;
+  for (let i = 0; i < lineNo && i < lines.length; i += 1) pos += lines[i].length + 1;
+  el.editor.focus();
+  el.editor.setSelectionRange(pos, pos);
+  closeDrawer();
+  setStatus(`跳到第 ${lineNo + 1} 行`);
+}
+
+async function renderTrash() {
+  el.drawerBody.innerHTML = '<div class="drawer-empty">读取中…</div>';
+  let items = [];
+  try {
+    items = await api('/api/trash');
+  } catch (err) {
+    el.drawerBody.innerHTML = `<div class="drawer-empty">读取失败：${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  el.drawerBody.textContent = '';
+  if (!items.length) {
+    el.drawerBody.innerHTML = '<div class="drawer-empty">回收站是空的。</div>';
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'trash-row';
+
+    const info = document.createElement('div');
+    info.className = 'trash-info';
+    const name = document.createElement('div');
+    name.className = 'trash-name';
+    name.textContent = item.id;
+    const meta = document.createElement('div');
+    meta.className = 'trash-meta';
+    meta.textContent = fmtTime(item.time);
+    info.append(name, meta);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'restore-btn';
+    btn.textContent = '恢复';
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const res = await api('/api/trash/restore', jsonPost({ file: item.file }));
+        await refreshNotes();
+        await openNote(res.id);
+        toast(`已恢复《${res.id}》`);
+        renderTrash();
+      } catch (err) {
+        btn.disabled = false;
+        toast(`恢复失败：${err.message}`, true);
+      }
+    });
+
+    row.append(info, btn);
+    el.drawerBody.appendChild(row);
+  }
+}
+
+/* ================================================================
+ *  导出
+ * ================================================================ */
+
+const EXPORT_CSS = `
+  body { margin: 0; padding: 48px 32px; background: #fff; color: #24242a;
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-size: 15px; line-height: 1.75; }
+  article { max-width: 780px; margin: 0 auto; }
+  h1, h2, h3, h4, h5, h6 { margin: 1.5em 0 .6em; line-height: 1.35; font-weight: 650; }
+  h1 { font-size: 1.75em; padding-bottom: .25em; border-bottom: 1px solid #e3e3e6; }
+  h2 { font-size: 1.42em; } h3 { font-size: 1.2em; }
+  p { margin: .8em 0; }
+  a { color: #6d5ce7; }
+  code { padding: 2px 5px; border-radius: 4px; background: #f2f2f5; font-family: Consolas, monospace; font-size: .9em; }
+  pre { padding: 14px 16px; border-radius: 8px; background: #f6f6f8; border: 1px solid #e6e6ea; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+  blockquote { margin: 1em 0; padding: 4px 0 4px 14px; border-left: 3px solid #6d5ce7; color: #61616b; }
+  table { border-collapse: collapse; width: 100%; margin: 1em 0; font-size: 14px; }
+  th, td { border: 1px solid #dcdce2; padding: 7px 12px; }
+  thead th { background: #f6f6f8; }
+  hr { margin: 1.7em 0; border: none; border-top: 1px solid #dcdce2; }
+  mark { background: rgba(255, 214, 0, .35); padding: 1px 3px; border-radius: 3px; }
+  .callout { margin: 1em 0; padding: 11px 14px 12px; border: 1px solid; border-radius: 10px; }
+  .callout-head { display: flex; align-items: center; gap: 7px; font-weight: 600; }
+  .callout-body { margin-top: 6px; }
+  .callout-info { background: rgba(76,141,255,.10); border-color: rgba(76,141,255,.32); }
+  .callout-tip { background: rgba(139,123,247,.12); border-color: rgba(139,123,247,.34); }
+  .callout-success { background: rgba(47,163,107,.12); border-color: rgba(47,163,107,.34); }
+  .callout-warning { background: rgba(217,149,22,.13); border-color: rgba(217,149,22,.36); }
+  .callout-danger { background: rgba(224,82,82,.12); border-color: rgba(224,82,82,.36); }
+  .task-item { list-style: none; margin-left: -1.4em; }
+  .task-label { display: flex; gap: 8px; align-items: flex-start; }
+  .task-check { margin-top: 3px; }
+  .task-item.done .task-text { color: #9b9ba4; text-decoration: line-through; }
+  .code-block { margin: 1em 0; border: 1px solid #e6e6ea; border-radius: 9px; overflow: hidden; }
+  .code-head { display: flex; justify-content: space-between; padding: 5px 12px; background: #f6f6f8;
+    border-bottom: 1px solid #e6e6ea; font-size: 11.5px; color: #9b9ba4; }
+  .hljs-comment, .hljs-quote { color: #8b949e; font-style: italic; }
+  .hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-template-tag { color: #cf222e; }
+  .hljs-string, .hljs-regexp, .hljs-meta .hljs-string, .hljs-char.escape_ { color: #0a6b20; }
+  .hljs-number, .hljs-symbol, .hljs-bullet { color: #0550ae; }
+  .hljs-title, .hljs-title.function_, .hljs-function .hljs-title { color: #6639ba; }
+  .hljs-built_in, .hljs-type, .hljs-class .hljs-title, .hljs-title.class_, .hljs-section { color: #0550ae; }
+  .hljs-attr, .hljs-attribute, .hljs-property, .hljs-variable, .hljs-template-variable,
+  .hljs-params, .hljs-selector-attr, .hljs-selector-class, .hljs-selector-id { color: #953800; }
+  .hljs-meta, .hljs-meta .hljs-keyword { color: #0a6b20; }
+  .hljs-tag { color: #9b9ba4; } .hljs-name { color: #116329; }
+  .hljs-subst, .hljs-punctuation, .hljs-operator { color: #61616b; }
+  .cal-cell { display: flex; flex-direction: column; min-height: 92px; padding: 5px 6px 6px; border-radius: 7px; font-size: 13px; }
+  .cal-day { display: block; width: 22px; height: 22px; margin: 0 auto; line-height: 22px; text-align: center; border-radius: 50%; font-size: 13px; color: #61616b; }
+  .cal-cell.today .cal-day { background: #6d5ce7; color: #fff; font-weight: 600; }
+  .cal-events { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; overflow: hidden; }
+  .cal-event { position: relative; padding: 1px 4px 1px 8px; border-radius: 4px; background: #f0f0f4;
+    font-size: 11.5px; line-height: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cal-event b { font-weight: 600; margin-right: 4px; color: #61616b; }
+  .cal-event::before { content: ''; position: absolute; left: 0; top: 2px; bottom: 2px; width: 3px; border-radius: 2px; }
+  .cal-event.c-purple::before { background: #7c6cf0; }
+  .cal-event.c-blue::before { background: #4a8df0; }
+  .cal-event.c-green::before { background: #2bb67f; }
+  .cal-event.c-orange::before { background: #e8933a; }
+  .cal-event.c-red::before { background: #e86058; }
+  .cal-more { text-align: center; font-size: 11px; color: #9b9ba4; }
+  .cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  .cal-title { font-size: 15px; font-weight: 600; }
+  .cal-nav { width: 30px; height: 30px; padding: 0; border: 1px solid #e2e2e7; border-radius: 7px; background: transparent; color: #9b9ba4; }
+  .cal-weekdays span { padding: 4px 0; text-align: center; font-size: 12.5px; font-weight: 500; color: #9b9ba4; }
+  .cal-foot { margin-top: 10px; padding-top: 8px; border-top: 1px solid #ebebf0; font-size: 11.5px; color: #9b9ba4; text-align: center; }
+  .cal-grid, .cal-weekdays { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
+  .calendar-card { max-width: 920px; padding: 16px 18px 12px; border: 1px solid #dcdce2; border-radius: 12px; }
+  .mermaid-block .mermaid { padding: 14px 16px; text-align: center; overflow-x: auto; background: #fafafa; }
+  .mermaid-block .mermaid svg { max-width: 100%; height: auto; }
+  .wiki-link { color: #6d5ce7; text-decoration: none; }
+  img { max-width: 100%; border-radius: 8px; }
+  .toc { margin: 1em 0; padding: 10px 14px 12px; border: 1px solid #e6e6ea; border-radius: 10px; background: #fafafa; }
+  .toc-head { margin-bottom: 6px; font-size: 12px; font-weight: 600; color: #61616b; }
+  .toc-item { display: block; padding: 2px 0; font-size: 13px; color: #61616b; text-decoration: none; }
+  .toc-item.lv1 { font-weight: 600; color: #24242a; }
+  .toc-item.lv3, .toc-item.lv4, .toc-item.lv5, .toc-item.lv6 { padding-left: 14px; }
+  .cols-block { display: grid; gap: 14px; margin: 1em 0; align-items: start; }
+  .cols-cell { min-width: 0; padding: 10px 12px; border: 1px dashed #e0e0e6; border-radius: 10px; }
+  .grid-block { display: grid; gap: 10px; margin: 1em 0; }
+  .grid-item { margin: 0; border: 1px solid #e6e6ea; border-radius: 9px; overflow: hidden; background: #fff; }
+  .grid-item img { display: block; width: 100%; margin: 0; border-radius: 0; }
+  .grid-item figcaption { padding: 6px 9px; font-size: 12px; color: #9b9ba4; border-top: 1px solid #eeeef2; }
+  .timeline-block, .steps-block { margin: 1em 0; padding: 0; list-style: none; }
+  .tl-item { display: flex; gap: 12px; padding-bottom: 14px; }
+  .tl-mark { position: relative; flex: none; width: 18px; display: flex; justify-content: center; }
+  .tl-mark::after { content: ''; position: absolute; top: 16px; bottom: -14px; left: 50%; width: 1px; background: #e0e0e6; }
+  .tl-item:last-child .tl-mark::after { display: none; }
+  .tl-dot { width: 9px; height: 9px; margin-top: 6px; border-radius: 50%; background: #6d5ce7; }
+  .steps-block .tl-dot { width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; background: #efecfd; color: #6d5ce7;
+    font-size: 11.5px; line-height: 18px; text-align: center; font-weight: 600; }
+  .tl-body { min-width: 0; flex: 1 1 auto; }
+  .tl-when { display: inline-block; margin-bottom: 3px; padding: 1px 7px; border-radius: 5px; background: #f2f2f5; font-size: 11.5px; color: #9b9ba4; }
+  .tl-title { font-size: 13.5px; font-weight: 600; }
+  .tl-desc { margin-top: 2px; font-size: 12.5px; color: #61616b; line-height: 1.7; }
+  .link-card { display: flex; align-items: center; gap: 10px; margin: 1em 0; padding: 10px 13px;
+    border: 1px solid #e6e6ea; border-radius: 10px; background: #fafafa; text-decoration: none; }
+  .link-icon { flex: none; font-size: 16px; }
+  .link-main { min-width: 0; flex: 1 1 auto; }
+  .link-title { font-size: 13px; color: #24242a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .link-desc { font-size: 11.5px; color: #9b9ba4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .link-go { flex: none; color: #9b9ba4; }
+  .file-card { display: flex; align-items: center; gap: 10px; margin: .7em 0; padding: 9px 12px;
+    border: 1px solid #e6e6ea; border-radius: 9px; background: #fafafa; text-decoration: none; }
+  .file-icon { font-size: 16px; }
+  .file-main { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; }
+  .file-name { font-size: 12.5px; color: #24242a; }
+  .file-path { font-size: 11px; color: #9b9ba4; }
+  .file-dl { flex: none; padding: 2px 8px; border-radius: 6px; background: #f2f2f5; font-size: 11.5px; color: #61616b; }
+  .media-video { display: block; width: 100%; max-height: 420px; margin: 1em 0; border-radius: 9px; background: #000; }
+  .media-audio { display: block; width: 100%; margin: 1em 0; }
+  .pdf-card { margin: 1em 0; border: 1px solid #e6e6ea; border-radius: 9px; overflow: hidden; }
+  .pdf-frame { display: block; width: 100%; height: 460px; border: none; }
+  .pdf-foot { padding: 7px 12px; border-top: 1px solid #eeeef2; font-size: 11.5px; color: #9b9ba4; }
+  .badge { display: inline-block; padding: 0 7px; margin: 0 2px; border-radius: 20px; font-size: 11.5px; line-height: 19px; }
+  .badge.b-purple { background: #efecfd; color: #5b47c9; }
+  .badge.b-blue { background: #e6effd; color: #2f6dc9; }
+  .badge.b-green { background: #e2f6ee; color: #1d8a5e; }
+  .badge.b-orange { background: #fdf0e1; color: #b8722a; }
+  .badge.b-red { background: #fdeaea; color: #c1494a; }
+  .badge.b-gray { background: #f2f2f5; color: #9b9ba4; }
+  .prog-row { display: inline-flex; align-items: center; gap: 7px; margin: 0 4px; }
+  .prog { display: inline-block; width: 86px; height: 7px; border-radius: 4px; background: #eeeef2; overflow: hidden; }
+  .prog i { display: block; height: 100%; border-radius: 4px; background: #6d5ce7; }
+  .prog-label { font-size: 11.5px; color: #9b9ba4; }
+  .fn-ref { font-size: 11px; vertical-align: super; line-height: 0; }
+  .fn-ref a { color: #6d5ce7; text-decoration: none; }
+  .footnotes { margin-top: 2em; padding-top: 10px; border-top: 1px solid #eeeef2; font-size: 12.5px; color: #61616b; }
+  .fn-title { margin-bottom: 6px; font-size: 11.5px; color: #9b9ba4; }
+  .footnotes ol { margin: 0; padding-left: 0; list-style: none; }
+  .footnotes li { display: flex; gap: 7px; margin: 4px 0; line-height: 1.7; }
+  .fn-key { flex: none; min-width: 15px; height: 17px; margin-top: 2px; border-radius: 4px; background: #f2f2f5;
+    color: #9b9ba4; font-size: 11px; line-height: 17px; text-align: center; }
+  .math-block { margin: 1em 0; padding: 8px 4px; overflow-x: auto; text-align: center; }
+  .code-body { display: flex; align-items: stretch; }
+  .code-block .code-body pre { flex: 1 1 auto; min-width: 0; }
+  .code-block pre code { line-height: 20px; }
+  .code-gutter { flex: none; padding: 12px 7px 12px 11px; border-right: 1px solid #eeeef2; background: #fafafa;
+    font-family: Consolas, monospace; font-size: 11.5px; line-height: 20px; color: #b3b3bb; text-align: right; }
+  .code-gutter span { display: block; }
+`;
+
+function bufToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+/** 把 KaTeX 的 CSS + 字体（base64）打包成一个字符串，导出 HTML 里有公式时才用 */
+async function inlineKatexCss() {
+  try {
+    const cssText = await (await fetch('/vendor/katex/katex.min.css')).text();
+    const names = Array.from(new Set(
+      Array.from(cssText.matchAll(/url\(fonts\/([^)]+\.woff2)\)/g)).map((m) => m[1]),
+    ));
+    let out = cssText;
+    await Promise.all(names.map(async (name) => {
+      const res = await fetch(`/vendor/katex/fonts/${name}`);
+      if (!res.ok) return;
+      const b64 = bufToBase64(await res.arrayBuffer());
+      out = out.split(`url(fonts/${name})`).join(`url(data:font/woff2;base64,${b64})`);
+    }));
+    return out;
+  } catch {
+    return '';
+  }
+}
+
+async function exportHtml() {
+  const title = state.currentId || '未命名笔记';
+
+  // 在一个隐藏容器里用「浅色主题」把流程图渲染成 SVG，导出文件在白底上才看得清
+  let mermaidReset = false;
+  const tmp = document.createElement('div');
+  tmp.style.cssText = 'position:fixed;left:-99999px;top:0;width:900px;';
+  tmp.innerHTML = mdToHtml(el.editor.value);
+
+  if (window.mermaid && tmp.querySelector('.mermaid')) {
+    document.body.appendChild(tmp);
+    try {
+      window.mermaid.initialize({
+        startOnLoad: false,
+        theme: 'default',
+        securityLevel: 'strict',
+        suppressErrors: true,
+        fontFamily: '-apple-system, "Segoe UI", "Microsoft YaHei", sans-serif',
+      });
+      await window.mermaid.run({ nodes: Array.from(tmp.querySelectorAll('.mermaid')) });
+    } catch { /* 画不出来就退回显示源码 */ }
+    window.mermaidReady = false; // 让页面预览下次按当前主题重新初始化
+    mermaidReset = true;
+  }
+
+  const body = tmp.innerHTML;
+  tmp.remove();
+
+  // 有公式就把 KaTeX 的样式和字体一起塞进导出文件，换台电脑打开也不变形
+  let extraCss = '';
+  if (body.includes('class="katex')) extraCss = await inlineKatexCss();
+
+  const html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<style>${EXPORT_CSS}</style>
+${extraCss ? `<style>${extraCss}</style>` : ''}
+</head>
+<body>
+<article>
+${body}
+</article>
+</body>
+</html>`;
+
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${title}.html`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  if (mermaidReset) renderPreview();
+  toast('已导出 HTML');
+}
+
+/* ================================================================
+ *  预览区的交互（复选框 / 复制代码 / 日历）
+ * ================================================================ */
+
+el.preview.addEventListener('change', (event) => {
+  const box = event.target;
+  if (!box.classList || !box.classList.contains('task-check')) return;
+
+  const lineNo = Number(box.dataset.line);
+  const lines = el.editor.value.split('\n');
+  if (lineNo < 0 || lineNo >= lines.length) return;
+
+  const line = lines[lineNo];
+  if (!/^(\s*[-*+]\s+)\[[ xX]\]/.test(line)) return;
+  lines[lineNo] = line.replace(/\[([ xX])\]/, box.checked ? '[x]' : '[ ]');
+  applyText(lines.join('\n'));
+});
+
+/* ---- 日历日程编辑浮层 ---- */
+let calPopupEl = null;
+let calPopupOff = null;
+
+function closeCalPopup() {
+  if (calPopupOff) { calPopupOff(); calPopupOff = null; }
+  if (calPopupEl) { calPopupEl.remove(); calPopupEl = null; }
+}
+
+function openEventForm(opts) {
+  closeCalPopup();
+  const ev = opts.ev || null;
+  const lineNo = Number.isInteger(opts.lineNo) ? opts.lineNo : -1;
+  const blockLine = Number.isInteger(opts.blockLine) ? opts.blockLine : -1;
+  const cur = ev || {
+    date: opts.date || dateStr(new Date()), time: '', title: '', color: 'purple', desc: '',
+  };
+  const attr = (v) => escapeHtml(String(v == null ? '' : v)).replace(/"/g, '&quot;');
+
+  const wrap = document.createElement('div');
+  wrap.className = 'cal-popup';
+  wrap.innerHTML =
+    `<div class="cal-pop-head">`
+    + `<span class="cal-pop-dot c-${cur.color}"></span>`
+    + `<input class="cal-pop-title" type="text" maxlength="120" placeholder="添加日程标题" value="${attr(cur.title)}">`
+    + `<button type="button" class="cal-pop-close" title="关闭">×</button>`
+    + `</div>`
+    + `<div class="cal-pop-row">`
+    + `<span class="cal-pop-label">日期</span>`
+    + `<input class="cal-pop-date" type="date" value="${attr(cur.date)}">`
+    + `<input class="cal-pop-time" type="time" value="${attr(cur.time)}">`
+    + `</div>`
+    + `<div class="cal-pop-row">`
+    + `<span class="cal-pop-label">颜色</span>`
+    + `<div class="cal-pop-colors">`
+    + CAL_COLORS.map((c) => `<button type="button" class="cal-color c-${c}${c === cur.color ? ' active' : ''}" data-color="${c}" title="${CAL_COLOR_NAMES[c]}"></button>`).join('')
+    + `</div></div>`
+    + `<textarea class="cal-pop-desc" rows="2" placeholder="添加说明（可选）">${escapeHtml(cur.desc)}</textarea>`
+    + `<div class="cal-pop-foot">`
+    + (ev ? `<button type="button" class="cal-pop-del">删除</button>` : '')
+    + `<span class="cal-pop-gap"></span>`
+    + `<button type="button" class="cal-pop-cancel">取消</button>`
+    + `<button type="button" class="cal-pop-save">保存</button>`
+    + `</div>`;
+
+  document.body.appendChild(wrap);
+  calPopupEl = wrap;
+
+  const w = 322;
+  const h = wrap.offsetHeight || 262;
+  let left = (opts.x || 0) + 14;
+  let top = (opts.y || 0) + 10;
+  if (left + w > window.innerWidth - 12) left = Math.max(12, (opts.x || 0) - w - 14);
+  if (top + h > window.innerHeight - 12) top = Math.max(12, window.innerHeight - h - 12);
+  wrap.style.left = `${left}px`;
+  wrap.style.top = `${top}px`;
+
+  const titleEl = wrap.querySelector('.cal-pop-title');
+  const dateEl = wrap.querySelector('.cal-pop-date');
+  const timeEl = wrap.querySelector('.cal-pop-time');
+  const descEl = wrap.querySelector('.cal-pop-desc');
+  const dotEl = wrap.querySelector('.cal-pop-dot');
+
+  setTimeout(() => titleEl.focus(), 30);
+
+  wrap.querySelectorAll('.cal-color').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      wrap.querySelectorAll('.cal-color').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      dotEl.className = `cal-pop-dot c-${btn.dataset.color}`;
+    });
+  });
+
+  wrap.querySelector('.cal-pop-close').addEventListener('click', closeCalPopup);
+  wrap.querySelector('.cal-pop-cancel').addEventListener('click', closeCalPopup);
+
+  const save = () => {
+    const title = titleEl.value.trim();
+    if (!title) { titleEl.focus(); toast('先填个标题', true); return; }
+    const date = dateEl.value || cur.date;
+    const time = timeEl.value || '';
+    const colorBtn = wrap.querySelector('.cal-color.active');
+    const next = {
+      date,
+      time,
+      title,
+      color: colorBtn ? colorBtn.dataset.color : cur.color,
+      desc: descEl.value.trim(),
+    };
+
+    const lines = el.editor.value.split('\n');
+    if (ev && lineNo >= 0 && lineNo < lines.length) {
+      lines[lineNo] = calEventLine(next);
+      applyText(lines.join('\n'));
+    } else {
+      const end = calBlockEnd(lines, blockLine);
+      let at = end;
+      for (let k = blockLine + 1; k < end; k += 1) {
+        const other = parseCalEvent({ no: k, text: lines[k] });
+        if (other && other.date >= date) { at = k; break; }
+      }
+      lines.splice(at, 0, calEventLine(next));
+      applyText(lines.join('\n'));
+    }
+    closeCalPopup();
+    toast('日程已保存');
+  };
+
+  wrap.querySelector('.cal-pop-save').addEventListener('click', save);
+  wrap.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target === titleEl) { e.preventDefault(); save(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeCalPopup(); }
+  });
+
+  const del = wrap.querySelector('.cal-pop-del');
+  if (del) {
+    del.addEventListener('click', () => {
+      const lines = el.editor.value.split('\n');
+      if (lineNo >= 0 && lineNo < lines.length) {
+        lines.splice(lineNo, 1);
+        applyText(lines.join('\n'));
+        toast('日程已删除');
+      }
+      closeCalPopup();
+    });
+  }
+
+  const outside = (e) => { if (!wrap.contains(e.target)) closeCalPopup(); };
+  const timer = setTimeout(() => document.addEventListener('mousedown', outside, true), 0);
+  calPopupOff = () => {
+    clearTimeout(timer);
+    document.removeEventListener('mousedown', outside, true);
+  };
+}
+
+el.preview.addEventListener('click', (event) => {
+  /* pointerdown 里已经处理过切换，这次 click 不用再管 */
+  if (suppressPreviewClick) { suppressPreviewClick = false; return; }
+  const wiki = event.target.closest('.wiki-link');
+  if (wiki) {
+    event.preventDefault();
+    const name = wiki.dataset.note;
+    if (state.notes.some((n) => n.id === name)) openNote(name);
+    else createNamedNote(name);
+    return;
+  }
+
+  const tocLink = event.target.closest('.toc-item');
+  if (tocLink) {
+    event.preventDefault();
+    const id = (tocLink.getAttribute('href') || '').replace('#', '');
+    const target = id ? el.preview.querySelector(`#${id}`) : null;
+    if (target) target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    return;
+  }
+
+  const img = event.target.closest('img');
+  if (img) {
+    event.preventDefault();
+    openLightbox(img.getAttribute('src'));
+    return;
+  }
+
+  const copyBtn = event.target.closest('.copy-btn');
+  if (copyBtn) {
+    const block = copyBtn.closest('.code-block');
+    const src = block.querySelector('.mermaid-src') || block.querySelector('code');
+    const code = src ? src.innerText : '';
+    navigator.clipboard.writeText(code).then(
+      () => toast('已复制到剪贴板'),
+      () => toast('复制失败，请手动选择', true),
+    );
+    return;
+  }
+
+  if (handleCalendarClick(event)) return;
+  if (handleBlockEdit(event)) return;
+});
+
+/* ---- 预览里就地编辑（点哪块改哪块） ---- */
+let blockEditState = null;
+let suppressPreviewClick = false;
+
+/* 编辑态下按到编辑框外面：提交当前块；若按的是另一块，直接接着编辑那一块（一次点击搞定） */
+document.addEventListener('pointerdown', (event) => {
+  if (!blockEditState) return;
+  if (blockEditState.holder.contains(event.target)) return;
+
+  suppressPreviewClick = true;
+  setTimeout(() => { suppressPreviewClick = false; }, 150);
+
+  const blk = el.preview.contains(event.target) ? event.target.closest('[data-md-start]') : null;
+  const range = blk ? { start: blk.dataset.mdStart, end: blk.dataset.mdEnd } : null;
+
+  closeBlockEdit(true);
+
+  if (range) {
+    const found = el.preview.querySelector(`[data-md-start="${range.start}"][data-md-end="${range.end}"]`);
+    if (found) startBlockEdit(found);
+  }
+}, true);
+
+function closeBlockEdit(save) {
+  const st = blockEditState;
+  if (!st) return;
+  blockEditState = null;
+
+  if (!save) { renderPreview(); return; }
+
+  const lines = el.editor.value.split('\n');
+  const before = lines.slice(st.start, st.end + 1).join('\n');
+  const next = st.ta.value.replace(/\r\n/g, '\n').split('\n');
+  if (next.join('\n') === before) { renderPreview(); return; }
+  lines.splice(st.start, st.end - st.start + 1, ...next);
+  applyText(lines.join('\n'));
+}
+
+function startBlockEdit(block) {
+  const start = Number(block.dataset.mdStart);
+  const end = Number(block.dataset.mdEnd);
+  if (!Number.isInteger(start) || start < 0) return false;
+
+  const lines = el.editor.value.split('\n');
+  if (start >= lines.length) return false;
+  const stop = Math.min(Number.isInteger(end) && end >= start ? end : start, lines.length - 1);
+
+  const ta = document.createElement('textarea');
+  ta.className = 'block-editor';
+  ta.spellcheck = false;
+  ta.value = lines.slice(start, stop + 1).join('\n');
+
+  const holder = document.createElement('div');
+  holder.className = 'block-edit';
+  holder.dataset.mdStart = String(start);
+  holder.dataset.mdEnd = String(stop);
+  holder.innerHTML = '<div class="block-edit-tip">Ctrl+Enter 保存 · Esc 取消</div>';
+  holder.appendChild(ta);
+
+  block.replaceWith(holder);
+  blockEditState = { start, end: stop, ta, holder };
+
+  const fit = () => { ta.style.height = 'auto'; ta.style.height = `${ta.scrollHeight + 2}px`; };
+  fit();
+  setTimeout(() => { ta.focus(); ta.setSelectionRange(0, 0); fit(); }, 0);
+  ta.addEventListener('input', fit);
+
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); closeBlockEdit(false); }
+    else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); closeBlockEdit(true); }
+  });
+  ta.addEventListener('blur', () => { /* 点别处的收尾统一由 document pointerdown 处理，这里不再提交，避免重绘抢在 click 前面 */ });
+  return true;
+}
+
+function handleBlockEdit(event) {
+  if (event.target.closest('.block-edit')) return false;
+  if (event.target.closest('.wiki-link, .copy-btn, .task-check, .cal-nav, .cal-event, .cal-cell, .cal-zoom-btn, .cal-popup')) return false;
+  const block = event.target.closest('[data-md-start]');
+  if (!block || !el.preview.contains(block)) return false;
+
+  const sel = window.getSelection();
+  if (sel && !sel.isCollapsed && String(sel).length > 1) return false;
+
+  return startBlockEdit(block);
+}
+
+/* ---- 日历放大浮层 ---- */
+let calZoomEl = null;
+
+function closeCalZoom() {
+  if (calZoomEl) { calZoomEl.remove(); calZoomEl = null; }
+  state.calZoomLine = null;
+}
+
+/** 从正文里取出第 lineNo 行那个 calendar 块的内容行（带行号，parseCalEvent 认 {text,no}） */
+function calBlockInner(lines, lineNo) {
+  const out = [];
+  for (let k = lineNo + 1; k < lines.length && !/^:::\s*$/.test(lines[k]); k += 1) {
+    out.push({ no: k, text: lines[k] });
+  }
+  return out;
+}
+
+function renderCalZoom() {
+  if (!calZoomEl || state.calZoomLine === null) return;
+  const lines = el.editor.value.split('\n');
+  const lineNo = state.calZoomLine;
+  if (lineNo < 0 || lineNo >= lines.length || !/^:::\s*calendar\b/i.test(lines[lineNo])) {
+    closeCalZoom();
+    return;
+  }
+  const arg = lines[lineNo].replace(/^:::\s*calendar\s*/i, '').trim();
+  const inner = calBlockInner(lines, lineNo);
+  calZoomEl.querySelector('.cal-zoom-body').innerHTML =
+    calendarHtml(arg, knownNotes, lineNo, inner, { zoom: false });
+}
+
+function syncCalZoom() {
+  if (!calZoomEl || state.calZoomLine === null) return;
+  renderCalZoom();
+}
+
+function openCalZoom(lineNo) {
+  closeCalZoom();
+  const mask = document.createElement('div');
+  mask.className = 'cal-zoom-mask';
+  mask.innerHTML = '<div class="cal-zoom">'
+    + '<div class="cal-zoom-head"><span>放大查看日程</span>'
+    + '<button type="button" class="cal-zoom-close" title="关闭">×</button></div>'
+    + '<div class="cal-zoom-body"></div></div>';
+  document.body.appendChild(mask);
+  calZoomEl = mask;
+  state.calZoomLine = lineNo;
+  renderCalZoom();
+
+  mask.addEventListener('click', (event) => {
+    if (event.target === mask) { closeCalZoom(); return; }
+    if (event.target.closest('.cal-zoom-close')) { closeCalZoom(); return; }
+    handleCalendarClick(event);
+  });
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && calZoomEl) closeCalZoom();
+});
+
+/** 日历上的点击（月份切换 / 日程条 / 日期格），主预览和放大浮层共用 */
+function handleCalendarClick(event) {
+  const nav = event.target.closest('.cal-nav');
+  if (nav && !nav.classList.contains('cal-zoom-btn')) {
+    const lineNo = Number(nav.dataset.line);
+    const month = nav.dataset.month;
+    const lines = el.editor.value.split('\n');
+    if (lineNo >= 0 && lineNo < lines.length && /^:::\s*calendar\b/i.test(lines[lineNo])) {
+      lines[lineNo] = `::: calendar ${month}`;
+      applyText(lines.join('\n'));
+    }
+    return true;
+  }
+
+  const zoomBtn = event.target.closest('.cal-zoom-btn');
+  if (zoomBtn) {
+    openCalZoom(Number(zoomBtn.dataset.line));
+    return true;
+  }
+
+  const chip = event.target.closest('.cal-event');
+  if (chip) {
+    event.preventDefault();
+    const lines = el.editor.value.split('\n');
+    const lineNo = Number(chip.dataset.line);
+    const ev = parseCalEvent({ no: lineNo, text: lines[lineNo] || '' });
+    if (ev) {
+      const card = chip.closest('.calendar-card');
+      openEventForm({
+        ev,
+        lineNo,
+        blockLine: Number(card ? card.dataset.block : -1),
+        x: event.clientX,
+        y: event.clientY,
+      });
+    }
+    return true;
+  }
+
+  const cell = event.target.closest('.cal-cell[data-date]');
+  if (cell) {
+    event.preventDefault();
+    openEventForm({
+      date: cell.dataset.date,
+      blockLine: Number(cell.dataset.block),
+      x: event.clientX,
+      y: event.clientY,
+    });
+    return true;
+  }
+  return false;
+}
+
+/* ================================================================
+ *  HTML 源码 → 纯文本
+ * ================================================================ */
+
+const HTML_ENTITIES = [
+  ['&nbsp;', ' '], ['&lt;', '<'], ['&gt;', '>'], ['&quot;', '"'],
+  ['&apos;', "'"], ['&#39;', "'"], ['&amp;', '&'],
+];
+
+function decodeEntities(text) {
+  let out = text;
+  for (const [from, to] of HTML_ENTITIES) out = out.split(from).join(to);
+  return out.replace(/&#(\d+);/g, (m, n) => String.fromCharCode(Number(n)));
+}
+
+/** 把正文里夹带的 HTML 标签剥成纯文字：<br> → 换行，<li> → -，<h1~6> → #，<!--注释--> → > 引用 */
+function stripHtmlTags(text) {
+  let out = text
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<!--([\s\S]*?)-->/g, (m, inner) => (inner.trim() ? `\n> ${inner.trim()}\n` : ''))
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<h([1-6])[^>]*>/gi, (m, n) => `\n\n${'#'.repeat(Number(n))} `)
+    .replace(/<li[^>]*>/gi, '\n- ')
+    .replace(/<(p|div|tr|blockquote|section|article|dd|dt)[^>]*>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|blockquote|section|article|dd|dt|h[1-6])>/gi, '\n')
+    .replace(/<[^>]*>/g, '');
+
+  out = decodeEntities(out).replace(/\u00a0/g, ' ');
+  return out
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** 把剪贴板里的富文本 HTML 转成 Markdown（粘网页时用） */
+function htmlToMarkdown(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const chunks = [];
+  let buf = '';
+
+  const flush = () => {
+    const t = buf.replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').trim();
+    if (t) chunks.push(t);
+    buf = '';
+  };
+  const kids = (node) => Array.from(node.childNodes).forEach(walk);
+
+  const tableToMd = (node) => {
+    const rows = Array.from(node.querySelectorAll('tr')).map((tr) => Array.from(tr.querySelectorAll('th,td'))
+      .map((td) => td.textContent.replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|')));
+    if (!rows.length) return '';
+    const width = Math.max(...rows.map((r) => r.length));
+    const pad = (r) => r.concat(new Array(width - r.length).fill('')).join(' | ');
+    return ['\u007c ' + pad(rows[0]) + ' \u007c', '\u007c ' + new Array(width).fill('---').join(' \u007c ') + ' \u007c']
+      .concat(rows.slice(1).map((r) => '\u007c ' + pad(r) + ' \u007c'))
+      .join('\n');
+  };
+
+  function walk(node) {
+    if (node.nodeType === 3) { buf += node.nodeValue.replace(/\s+/g, ' '); return; }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'script' || tag === 'style' || tag === 'head') return;
+    if (tag === 'br') { buf += '\n'; return; }
+    if (tag === 'img') {
+      const src = node.getAttribute('src');
+      if (src && src.startsWith('data:')) flush();
+      else if (src) buf += `![](${src})`;
+      return;
+    }
+    if (tag === 'pre') {
+      flush();
+      const code = node.textContent.replace(/\n$/, '');
+      if (code.trim()) chunks.push(`\`\`\`\n${code}\n\`\`\``);
+      return;
+    }
+    if (tag === 'strong' || tag === 'b') { buf += '**'; kids(node); buf += '**'; return; }
+    if (tag === 'em' || tag === 'i') { buf += '*'; kids(node); buf += '*'; return; }
+    if (tag === 'code') { buf += '`'; kids(node); buf += '`'; return; }
+    if (tag === 'a') {
+      const href = node.getAttribute('href') || '';
+      buf += '[' ; kids(node); buf += `](${href})`;
+      return;
+    }
+    if (tag === 'li') {
+      flush();
+      buf += node.closest && node.closest('ol') ? '1. ' : '- ';
+      kids(node);
+      flush();
+      return;
+    }
+    if (/^h[1-6]$/.test(tag)) {
+      flush();
+      buf += `${'#'.repeat(Number(tag[1]))} `;
+      kids(node);
+      flush();
+      return;
+    }
+    if (tag === 'table') { flush(); const md = tableToMd(node); if (md) chunks.push(md); return; }
+    if (['p', 'div', 'section', 'article', 'blockquote', 'tr', 'ul', 'ol', 'dd', 'dt', 'header', 'footer', 'figure'].includes(tag)) {
+      flush();
+      kids(node);
+      flush();
+      return;
+    }
+    kids(node);
+  }
+
+  kids(doc.body);
+  flush();
+  return chunks.join('\n\n');
+}
+
+/** 清理当前笔记里的 HTML 标签 */
+function cleanHtmlInNote() {
+  if (!state.currentId) return;
+  const before = el.editor.value;
+  const after = stripHtmlTags(before);
+  if (after === before) { toast('正文里没有需要清理的 HTML 标签'); return; }
+  const tagCount = (before.match(/<[^>]*>/g) || []).length;
+  if (!confirm(`将剥掉正文里的 ${tagCount} 个 HTML 标签，还原成纯文本。\n\n继续？`)) return;
+  applyText(after);
+  flushSave();
+  toast(`已清理 ${tagCount} 个标签`);
+}
+
+/* ================================================================
+ *  工具栏与快捷键
+ * ================================================================ */
+
+const insertMenu = document.getElementById('insert-menu');
+const btnInsertMore = document.getElementById('btn-insert-more');
+function closeInsertMenu() { if (insertMenu) insertMenu.hidden = true; }
+
+/* 真正执行插入：工具栏按钮和「＋」菜单共用 */
+function runInsert(kind) {
+  if (kind === 'image') { el.fileInput.click(); return; }
+  if (kind === 'mermaid') {
+    const list = MERMAID_TEMPLATES;
+    insertSnippet(list[mermaidSeq % list.length]);
+    mermaidSeq += 1;
+    toast('流程图 / 时序图 / 甘特图 / 思维导图 轮换插入');
+    return;
+  }
+  const snippet = SNIPPETS[kind];
+  if (snippet) insertSnippet(snippet);
+}
+
+/* 菜单不在插入组里了（避免被横向滚动 / 渐隐裁掉），打开时按按钮位置贴上去 */
+function openInsertMenu() {
+  if (!insertMenu) return;
+  insertMenu.hidden = false;
+  const r = btnInsertMore.getBoundingClientRect();
+  const w = insertMenu.offsetWidth;
+  const h = insertMenu.offsetHeight;
+  let left = Math.min(r.right - w, innerWidth - w - 10);
+  left = Math.max(10, left);
+  let top = r.bottom + 6;
+  if (top + h > innerHeight - 10) top = Math.max(10, r.top - 6 - h);
+  insertMenu.style.left = left + 'px';
+  insertMenu.style.top = top + 'px';
+}
+
+if (el.insertGroup) {
+  el.insertGroup.addEventListener('click', (event) => {
+    if (event.target.closest('#btn-insert-more')) {
+      if (!insertMenu) return;
+      if (insertMenu.hidden) openInsertMenu(); else closeInsertMenu();
+      return;
+    }
+    const btn = event.target.closest('[data-insert]');
+    if (!btn) return;
+    closeInsertMenu();
+    runInsert(btn.dataset.insert);
+  });
+
+  // 插入组横向滚动时菜单位置会失效，直接收起
+  el.insertGroup.addEventListener('scroll', closeInsertMenu, { passive: true });
+}
+
+if (insertMenu) {
+  insertMenu.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-insert]');
+    if (!btn) return;
+    closeInsertMenu();
+    runInsert(btn.dataset.insert);
+  });
+}
+
+document.addEventListener('click', (event) => {
+  if (!insertMenu || insertMenu.hidden) return;
+  if (event.target.closest('#insert-menu') || event.target.closest('#btn-insert-more')) return;
+  closeInsertMenu();
+});
+
+el.fileInput.addEventListener('change', async () => {
+  const file = el.fileInput.files && el.fileInput.files[0];
+  el.fileInput.value = '';
+  if (file) await insertImage(file);
+});
+
+el.editor.addEventListener('input', markEdited);
+
+if (el.btnClean) el.btnClean.addEventListener('click', cleanHtmlInNote);
+
+/* ---------- 编辑器输入增强：表格 Tab / 智能续行 / 快捷包格式 ---------- */
+
+function lineBoundsAt(pos) {
+  const value = el.editor.value;
+  const start = value.lastIndexOf('\n', pos - 1) + 1;
+  let end = value.indexOf('\n', pos);
+  if (end < 0) end = value.length;
+  return { value, start, end };
+}
+
+/** 表格行里 Tab 跳单元格；返回 true 表示已处理 */
+function tableMove(shift) {
+  const pos = el.editor.selectionStart;
+  const { value, start, end } = lineBoundsAt(pos);
+  const line = value.slice(start, end);
+  if (!/^\s*\|/.test(line.trim())) return false;
+
+  const pipes = [];
+  for (let i = 0; i < line.length; i += 1) if (line[i] === '|') pipes.push(i);
+  if (pipes.length < 2) return false;
+
+  const rel = pos - start;
+  let idx = -1;
+  if (shift) {
+    for (let i = pipes.length - 1; i >= 0; i -= 1) {
+      if (pipes[i] < rel) { idx = i; break; }
+    }
+    if (idx < 1) return false;      // 已经在第一格
+    idx -= 1;
+  } else {
+    for (let i = 0; i < pipes.length; i += 1) {
+      if (pipes[i] > rel) { idx = i; break; }
+    }
+    if (idx < 0) return false;      // 已经在最后一格
+  }
+
+  let target = pipes[idx] + 1;
+  while (target < line.length && line[target] === ' ') target += 1;
+  el.editor.setSelectionRange(start + target, start + target);
+  return true;
+}
+
+/** Enter 智能续行：列表 / 任务 / 引用 / 表格；返回 true 表示已处理 */
+function smartEnter() {
+  const s = el.editor.selectionStart;
+  const e = el.editor.selectionEnd;
+  if (s !== e) return false;
+
+  const { value, start } = lineBoundsAt(s);
+  const line = value.slice(start, s);
+
+  // 表格：补一行等列数的空单元格
+  if (/^\s*\|.*\|\s*$/.test(line)) {
+    const cols = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').length;
+    if (cols < 1) return false;
+    const { end } = lineBoundsAt(s);
+    let insertAt = e;
+    // 当前行是表头时，下一行是分隔行（| --- |），新行要插在分隔行之后，否则表格结构会被破坏
+    if (end < value.length) {
+      const nextEnd = value.indexOf('\n', end + 1);
+      const nextLine = value.slice(end + 1, nextEnd < 0 ? value.length : nextEnd);
+      if (/^\s*\|[-:|\s]+\|\s*$/.test(nextLine)) {
+        insertAt = nextEnd < 0 ? value.length : nextEnd;
+      }
+    }
+    const filler = '\n|' + '   |'.repeat(cols);
+    applyText(value.slice(0, insertAt) + filler + value.slice(insertAt), insertAt + 2);
+    return true;
+  }
+
+  // 列表 / 任务
+  const m = /^(\s*)([-*+]|\d+[.)])(\s+)(.*)$/.exec(line);
+  if (m) {
+    const [, indent, marker, , body] = m;
+    const task = /^\[([ xX])\]\s*(.*)$/.exec(body);
+    const contentPart = task ? task[2] : body;
+    if (!contentPart.trim()) {   // 空项（含空的 - [ ]）：回车直接结束列表
+      applyText(value.slice(0, start) + value.slice(s), start);
+      return true;
+    }
+    let cont = marker;
+    const num = /^(\d+)([.)])$/.exec(marker);
+    if (num) cont = `${Number(num[1]) + 1}${num[2]}`;
+    const insert = `\n${indent}${cont} ${task ? '[ ] ' : ''}`;
+    applyText(value.slice(0, s) + insert + value.slice(e), s + insert.length);
+    return true;
+  }
+
+  // 引用
+  const q = /^(\s*)(>+)\s?(.*)$/.exec(line);
+  if (q) {
+    if (!q[3].trim()) {           // 空引用：回车退出引用
+      applyText(value.slice(0, start) + value.slice(s), start);
+      return true;
+    }
+    const insert = `\n${q[1]}${q[2]} `;
+    applyText(value.slice(0, s) + insert + value.slice(e), s + insert.length);
+    return true;
+  }
+
+  return false;
+}
+
+/** 用标记包住选中文本（没有选中就插入占位词并选中它） */
+function wrapSelection(before, after, placeholder) {
+  const value = el.editor.value;
+  const s = el.editor.selectionStart;
+  const e = el.editor.selectionEnd;
+  const sel = value.slice(s, e) || placeholder;
+  const next = value.slice(0, s) + before + sel + after + value.slice(e);
+  const innerStart = s + before.length;
+  const innerEnd = innerStart + sel.length;
+  applyText(next, [innerStart, innerEnd]);
+}
+
+function insertLink() {
+  const value = el.editor.value;
+  const s = el.editor.selectionStart;
+  const e = el.editor.selectionEnd;
+  const text = value.slice(s, e) || '链接文字';
+  const next = `${value.slice(0, s)}[${text}](url)${value.slice(e)}`;
+  const urlStart = s + text.length + 3;   // [ + text + ](
+  applyText(next, [urlStart, urlStart + 3]);
+}
+
+el.editor.addEventListener('keydown', (event) => {
+  const ctrl = event.ctrlKey || event.metaKey;
+
+  if (ctrl && !event.altKey) {
+    const key = event.key.toLowerCase();
+    if (key === 'b') { event.preventDefault(); wrapSelection('**', '**', '加粗文字'); return; }
+    if (key === 'i') { event.preventDefault(); wrapSelection('*', '*', '斜体文字'); return; }
+    if (key === 'k') { event.preventDefault(); insertLink(); return; }
+    if (event.code === 'Digit5' && event.shiftKey) { event.preventDefault(); wrapSelection('`', '`', '代码'); return; }
+    return;
+  }
+
+  if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
+    if (smartEnter()) event.preventDefault();
+    return;
+  }
+
+  if (event.key !== 'Tab') return;
+  event.preventDefault();
+  if (tableMove(event.shiftKey)) return;
+  const start = el.editor.selectionStart;
+  el.editor.setRangeText('  ', start, el.editor.selectionEnd, 'end');
+  markEdited();
+});
+
+el.editor.addEventListener('paste', async (event) => {
+  const cd = event.clipboardData;
+  const items = cd && cd.items;
+  if (items) {
+    for (const item of items) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        event.preventDefault();
+        await insertImage(item.getAsFile());
+        return;
+      }
+    }
+  }
+
+  // 从网页 / 公众号 / 语雀复制来的富文本：转成纯 Markdown 再插入，避免满屏 <font> 标签
+  if (event.shiftKey || !cd || typeof cd.getData !== 'function') return;
+  const html = cd.getData('text/html');
+  if (!html || !/<(p|div|span|font|br|table|li|h[1-6]|strong|b|em|i|a)\b/i.test(html)) return;
+  const md = htmlToMarkdown(html);
+  if (!md.trim()) return;
+  event.preventDefault();
+  const start = el.editor.selectionStart;
+  el.editor.setRangeText(md, start, el.editor.selectionEnd, 'end');
+  markEdited();
+  toast('已把网页内容转成纯文本（按住 Shift 再粘贴可保留原 HTML）');
+});
+
+/* ================================================================
+ *  从资源管理器拖文件进来
+ * ================================================================ */
+
+function dragHasFiles(event) {
+  const types = event.dataTransfer && event.dataTransfer.types;
+  return !!types && Array.from(types).indexOf('Files') >= 0;
+}
+
+const TEXT_FILE_RE = /\.(md|markdown|txt)$/i;
+
+/** 在光标处插入一段文本（保持缩进和光标位置） */
+function insertTextAtCursor(text) {
+  const value = el.editor.value;
+  const start = el.editor.selectionStart;
+  const end = el.editor.selectionEnd;
+  let prefix = '';
+  if (start > 0 && value[start - 1] !== '\n') prefix = '\n\n';
+  const next = value.slice(0, start) + prefix + text + value.slice(end);
+  applyText(next, start + prefix.length + text.length);
+  el.editor.focus();
+}
+
+/** 拖进编辑区：图片上传插入，md/txt 追加正文 */
+async function handleDroppedIntoEditor(files) {
+  if (!state.currentId) {
+    toast('先打开一篇笔记，再把文件拖进编辑区', true);
+    return;
+  }
+  const images = files.filter((f) => f.type.startsWith('image/'));
+  const texts = files.filter((f) => TEXT_FILE_RE.test(f.name));
+  const others = files.filter((f) => !images.includes(f) && !texts.includes(f));
+  if (others.length) toast(`不支持的文件：${others.map((f) => f.name).join('、')}`, true);
+
+  for (const file of images) {
+    await insertImage(file);
+  }
+  for (const file of texts) {
+    try {
+      const content = await file.text();
+      insertTextAtCursor(`\n\n${content}\n`);
+      toast(`已插入 ${file.name}`);
+    } catch (err) {
+      toast(`读取 ${file.name} 失败：${err.message}`, true);
+    }
+  }
+}
+
+/** 拖进侧栏：md/txt 导入成新笔记，图片插进当前笔记 */
+async function handleDroppedIntoSidebar(files) {
+  for (const file of files) {
+    if (TEXT_FILE_RE.test(file.name)) {
+      try {
+        const content = await file.text();
+        const name = file.name.replace(TEXT_FILE_RE, '');
+        const folder = state.selectedFolder;
+        const res = await api('/api/notes', jsonPost({ content, name: folder ? `${folder}/${name}` : name }));
+        await refreshNotes();
+        toast(`已导入《${res.id}》`);
+        await openNote(res.id);
+      } catch (err) {
+        toast(`导入 ${file.name} 失败：${err.message}`, true);
+      }
+    } else if (file.type.startsWith('image/')) {
+      if (!state.currentId) { toast('先打开一篇笔记，图片才能插进去', true); continue; }
+      await insertImage(file);
+    } else {
+      toast(`不支持的文件：${file.name}`, true);
+    }
+  }
+}
+
+el.editorArea.addEventListener('dragover', (event) => {
+  if (!dragHasFiles(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'copy';
+  el.editorArea.classList.add('drop-active');
+});
+
+el.editorArea.addEventListener('dragleave', (event) => {
+  if (el.editorArea.contains(event.relatedTarget)) return;
+  el.editorArea.classList.remove('drop-active');
+});
+
+el.editorArea.addEventListener('drop', async (event) => {
+  if (!dragHasFiles(event)) return;
+  event.preventDefault();
+  el.editorArea.classList.remove('drop-active');
+  const files = Array.from(event.dataTransfer.files || []);
+  if (!files.length) return;
+  await handleDroppedIntoEditor(files);
+});
+
+el.sidebar.addEventListener('dragover', (event) => {
+  if (!dragHasFiles(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'copy';
+  el.sidebar.classList.add('drop-active');
+});
+
+el.sidebar.addEventListener('dragleave', (event) => {
+  if (el.sidebar.contains(event.relatedTarget)) return;
+  el.sidebar.classList.remove('drop-active');
+});
+
+el.sidebar.addEventListener('drop', async (event) => {
+  if (!dragHasFiles(event)) return;
+  event.preventDefault();
+  el.sidebar.classList.remove('drop-active');
+  const files = Array.from(event.dataTransfer.files || []);
+  if (!files.length) return;
+  await handleDroppedIntoSidebar(files);
+});
+
+el.noteName.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') { event.preventDefault(); el.noteName.blur(); }
+  if (event.key === 'Escape') { el.noteName.value = state.currentId ? noteBase(state.currentId) : ''; el.noteName.blur(); }
+});
+el.noteName.addEventListener('blur', () => { renameNote(); });
+
+el.btnNewEmpty.addEventListener('click', () => createNote());
+el.btnDelete.addEventListener('click', deleteNote);
+
+el.btnOutline.addEventListener('click', () => openDrawer('outline'));
+el.btnTrash.addEventListener('click', () => openDrawer('trash'));
+el.btnActivity.addEventListener('click', () => openDrawer('activity'));
+el.drawerClose.addEventListener('click', closeDrawer);
+
+el.btnExport.addEventListener('click', (event) => {
+  event.stopPropagation();
+  el.exportMenu.hidden = !el.exportMenu.hidden;
+});
+
+el.exportMenu.addEventListener('click', (event) => {
+  const btn = event.target.closest('button[data-export]');
+  if (!btn) return;
+  el.exportMenu.hidden = true;
+  if (btn.dataset.export === 'html') {
+    exportHtml();
+  } else {
+    renderPreview();
+    setTimeout(() => window.print(), 80);
+  }
+});
+
+document.addEventListener('click', (event) => {
+  if (!el.exportMenu.hidden && !event.target.closest('.export-wrap')) {
+    el.exportMenu.hidden = true;
+  }
+});
+
+el.btnTheme.addEventListener('click', () => {
+  applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+});
+
+for (const btn of el.modeSwitch.querySelectorAll('button')) {
+  btn.addEventListener('click', () => applyMode(btn.dataset.mode));
+}
+
+el.search.addEventListener('input', renderList);
+
+window.addEventListener('keydown', (event) => {
+  const ctrl = event.ctrlKey || event.metaKey;
+  if (!ctrl) return;
+  const key = event.key.toLowerCase();
+  if (key === 'p') {
+    event.preventDefault();
+    if (el.palette.hidden) openPalette();
+    else closePalette();
+    return;
+  }
+  if (!el.palette.hidden) return;       // 面板打开时，别让其他快捷键抢走按键
+  if (key === 's') {
+    event.preventDefault();
+    saveNow().then(() => setStatus('已保存', 'ok'));
+  } else if (key === 'n' && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    createNote();
+  } else if (key === 'f') {
+    event.preventDefault();
+    el.search.focus();
+    el.search.select();
+  }
+});
+
+window.addEventListener('beforeunload', (event) => {
+  // 先把还没落盘的内容发出去（即使用户取消关闭，也只是多写一次，不会丢字）
+  if (state.currentId && state.editSeq !== state.savedSeq) {
+    try {
+      const blob = new Blob([JSON.stringify({ content: el.editor.value })], { type: 'application/json' });
+      navigator.sendBeacon(`/api/note?id=${encodeURIComponent(state.currentId)}`, blob);
+    } catch { /* 兜底而已 */ }
+  }
+  // 通知服务窗口已关闭；服务会等 5 秒，若期间没有心跳才真退出（用户点"取消"时心跳会续命）
+  try { navigator.sendBeacon('/api/shutdown'); } catch { /* 忽略 */ }
+
+  // 拦住关闭，让浏览器弹确认框，避免误点右上角 X 直接退掉
+  event.preventDefault();
+  event.returnValue = '';
+  return '';
+});
+
+// 心跳：让服务知道窗口还活着（异常关闭时用于兜底退出）
+setInterval(() => {
+  fetch('/api/heartbeat', { method: 'POST' }).catch(() => {});
+}, 4000);
+
+/* ================================================================
+ *  面板宽度 / 分屏比例（可拖动分隔条）
+ * ================================================================ */
+
+const MIN_SIDEBAR = 180;
+const MAX_SIDEBAR = 560;
+const MIN_SPLIT = 20;
+const MAX_SPLIT = 80;
+
+const clampNum = (v, min, max) => Math.min(max, Math.max(min, v));
+
+function applySidebarWidth(w) {
+  const winW = window.innerWidth || 1280;
+  const width = clampNum(Math.round(w), MIN_SIDEBAR, Math.min(MAX_SIDEBAR, Math.round(winW * 0.55)));
+  document.documentElement.style.setProperty('--sidebar-w', `${width}px`);
+  return width;
+}
+
+function applySplitRatio(pct) {
+  const v = clampNum(Math.round(pct * 10) / 10, MIN_SPLIT, MAX_SPLIT);
+  document.documentElement.style.setProperty('--split-ratio', `${v}%`);
+  return v;
+}
+
+function savePref(key, val) {
+  try { localStorage.setItem(key, String(val)); } catch { /* 忽略 */ }
+}
+
+function initResizer(handle, onDrag, onDone) {
+  handle.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    handle.classList.add('active');
+    document.body.classList.add('resizing');
+    try { handle.setPointerCapture(ev.pointerId); } catch { /* 忽略 */ }
+
+    const move = (e) => {
+      if (e.cancelable) e.preventDefault();
+      onDrag(e);
+    };
+    const up = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', up);
+      handle.classList.remove('active');
+      document.body.classList.remove('resizing');
+      if (onDone) onDone();
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
+  });
+}
+
+let sidebarW = 264;
+let splitPct = 50;
+
+initResizer(
+  el.sidebarDrag,
+  (ev) => { sidebarW = applySidebarWidth(ev.clientX); },
+  () => savePref(LS.sidebarWidth, sidebarW),
+);
+
+initResizer(
+  el.splitDrag,
+  (ev) => {
+    const rect = el.editorArea.getBoundingClientRect();
+    if (!rect.width) return;
+    splitPct = applySplitRatio(((ev.clientX - rect.left) / rect.width) * 100);
+  },
+  () => savePref(LS.splitRatio, splitPct),
+);
+
+el.sidebarDrag.addEventListener('dblclick', () => {
+  sidebarW = applySidebarWidth(264);
+  savePref(LS.sidebarWidth, sidebarW);
+});
+
+el.splitDrag.addEventListener('dblclick', () => {
+  splitPct = applySplitRatio(50);
+  savePref(LS.splitRatio, splitPct);
+});
+
+window.addEventListener('resize', () => {
+  sidebarW = applySidebarWidth(sidebarW);
+  syncInsertScrollHint();
+});
+
+/* 顶栏插入组：能横向滚动时给两侧加渐隐，滚到端点就去掉那一端 */
+const insertGroupEl = document.querySelector('.insert-group');
+function syncInsertScrollHint() {
+  if (!insertGroupEl) return;
+  const can = insertGroupEl.scrollWidth > insertGroupEl.clientWidth + 1;
+  insertGroupEl.classList.toggle('is-scrollable', can);
+  const atStart = insertGroupEl.scrollLeft <= 1;
+  const atEnd = insertGroupEl.scrollLeft + insertGroupEl.clientWidth >= insertGroupEl.scrollWidth - 1;
+  insertGroupEl.classList.toggle('at-start', atStart);
+  insertGroupEl.classList.toggle('at-end', atEnd);
+}
+insertGroupEl?.addEventListener('scroll', syncInsertScrollHint, { passive: true });
+
+/* 读回上次的宽度 */
+{
+  const w = Number(localStorage.getItem(LS.sidebarWidth));
+  const s = Number(localStorage.getItem(LS.splitRatio));
+  if (Number.isFinite(w) && w > 0) sidebarW = applySidebarWidth(w);
+  if (Number.isFinite(s) && s > 0) splitPct = applySplitRatio(s);
+}
+
+/* ================================================================
+ *  主题 / 视图模式 / 初始化
+ * ================================================================ */
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem(LS.theme, theme);
+  // 流程图是用主题色画成 SVG 的，换主题要重画一次
+  if (state.currentId) {
+    window.mermaidReady = false;
+    renderPreview();
+  }
+}
+
+function applyMode(mode) {
+  state.mode = mode;
+  el.editorArea.className = `editor-area mode-${mode}`;
+  for (const btn of el.modeSwitch.querySelectorAll('button')) {
+    btn.classList.toggle('active', btn.dataset.mode === mode);
+  }
+  localStorage.setItem(LS.mode, mode);
+}
+
+async function init() {
+  applyTheme(localStorage.getItem(LS.theme) || 'dark');
+  applyMode(localStorage.getItem(LS.mode) || 'split');
+  syncInsertScrollHint();
+
+  await refreshNotes();
+
+  const forced = new URLSearchParams(location.search).get('open');
+  const last = localStorage.getItem(LS.last);
+
+  if (forced && state.notes.some((n) => n.id === forced)) {
+    await openNote(forced);
+  } else if (last && state.notes.some((n) => n.id === last)) {
+    await openNote(last);
+  } else if (state.notes.length) {
+    await openNote(state.notes[0].id);
+  } else {
+    showWorkspace(false);
+  }
+}
+
+/* ================================================================
+ *  全文搜索增强 / 查找替换 / 历史版本 / 图片放大 / 快捷键面板
+ * ================================================================ */
+
+/* ---------- 1. 全文搜索：下拉面板 + 预览内高亮跳转 ---------- */
+
+let searchPanelTimer = null;
+
+function closeSearchPanel() {
+  if (!el.searchPanel) return;
+  el.searchPanel.hidden = true;
+  el.searchPanel.textContent = '';
+}
+
+async function runFullSearch(query) {
+  const q = String(query || '').trim();
+  if (!q) { closeSearchPanel(); return; }
+  let data;
+  try {
+    data = await api(`/api/search?q=${encodeURIComponent(q)}`);
+  } catch {
+    closeSearchPanel();
+    return;
+  }
+  if (!el.searchPanel) return;
+  if (!data.items || !data.items.length) {
+    el.searchPanel.innerHTML = `<div class="search-empty">没有笔记包含「${escapeHtml(q)}」</div>`;
+    el.searchPanel.hidden = false;
+    return;
+  }
+  const rows = data.items.map((it, i) => `<button type="button" class="search-row" data-idx="${i}">`
+    + `<span class="search-row-head"><b>${escapeHtml(it.id.split('/').pop())}</b>`
+    + `<span class="search-row-hits">${it.hits} 处</span></span>`
+    + `<span class="search-row-path">${escapeHtml(it.id)}</span>`
+    + `<span class="search-row-snippet">${escapeHtml(it.snippet)}</span></button>`).join('');
+  el.searchPanel.innerHTML = `<div class="search-head">${data.noteCount} 篇命中 · 共 ${data.total} 处`
+    + '<span class="search-head-key">Enter 打开第一篇 · Esc 关闭</span></div>' + rows;
+  el.searchPanel.hidden = false;
+  data.items.forEach((it, i) => {
+    const btn = el.searchPanel.querySelector(`.search-row[data-idx="${i}"]`);
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      closeSearchPanel();
+      openNoteWithSearch(it.id, q);
+    });
+  });
+}
+
+async function openNoteWithSearch(id, q) {
+  await openNote(id);
+  searchQuery = q;
+  highlightPreviewQuery(true);
+}
+
+function clearSearchHighlight() {
+  searchMarks.forEach((mark) => {
+    const parent = mark.parentNode;
+    if (!parent) return;
+    parent.replaceChild(document.createTextNode(mark.textContent), mark);
+    parent.normalize();
+  });
+  searchMarks = [];
+  searchHitIndex = 0;
+  const stale = el.preview ? el.preview.querySelectorAll('mark.search-hit-active') : [];
+  stale.forEach((m) => m.classList.remove('search-hit-active'));
+}
+
+function scrollToSearchMark(i) {
+  const mark = searchMarks[i];
+  if (!mark) return;
+  const pane = el.preview.parentElement;
+  if (!pane) return;
+  const top = mark.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop - pane.clientHeight / 3.2;
+  pane.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  searchMarks.forEach((m, k) => m.classList.toggle('search-hit-active', k === i));
+}
+
+function setSearchStatus() {
+  const n = searchMarks.length;
+  if (!n) { setStatus(`没在这篇里找到「${searchQuery}」`); return; }
+  setStatus(`第 ${searchHitIndex + 1} / ${n} 处 · Enter 下一处 · Esc 清除高亮`);
+}
+
+function highlightPreviewQuery(scrollToFirst) {
+  clearSearchHighlight();
+  const q = String(searchQuery || '').trim();
+  if (!q || !el.preview || !el.preview.firstChild) { setSearchStatus(); return; }
+  const needle = q.toLowerCase();
+
+  const walker = document.createTreeWalker(el.preview, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+      const p = node.parentElement;
+      if (!p) return NodeFilter.FILTER_REJECT;
+      if (p.closest('.code-gutter, .katex, .mermaid, .mermaid-src, .cal-foot')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+
+  for (const node of nodes) {
+    const text = node.nodeValue;
+    const lower = text.toLowerCase();
+    let pos = lower.indexOf(needle);
+    if (pos < 0) continue;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    while (pos >= 0) {
+      if (pos > last) frag.appendChild(document.createTextNode(text.slice(last, pos)));
+      const mark = document.createElement('mark');
+      mark.className = 'search-hit';
+      mark.textContent = text.slice(pos, pos + q.length);
+      frag.appendChild(mark);
+      last = pos + q.length;
+      pos = lower.indexOf(needle, last);
+    }
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    node.parentNode.replaceChild(frag, node);
+  }
+
+  searchMarks = Array.from(el.preview.querySelectorAll('mark.search-hit'));
+  searchHitIndex = 0;
+  if (scrollToFirst && searchMarks.length) scrollToSearchMark(0);
+  if (searchMarks.length) searchMarks[0].classList.add('search-hit-active');
+  setSearchStatus();
+}
+
+function nextSearchHit() {
+  if (!searchMarks.length) { searchQuery = el.search.value.trim(); highlightPreviewQuery(true); return; }
+  searchHitIndex = (searchHitIndex + 1) % searchMarks.length;
+  scrollToSearchMark(searchHitIndex);
+  setSearchStatus();
+}
+
+function clearSearch() {
+  closeSearchPanel();
+  searchQuery = '';
+  clearSearchHighlight();
+  el.search.value = '';
+  renderList();
+  setStatus('');
+}
+
+el.search.addEventListener('input', () => {
+  renderList();
+  clearTimeout(searchPanelTimer);
+  const q = el.search.value.trim();
+  if (!q) { closeSearchPanel(); searchQuery = ''; clearSearchHighlight(); return; }
+  searchPanelTimer = setTimeout(() => { runFullSearch(q); }, 420);
+});
+
+el.search.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    const q = el.search.value.trim();
+    if (!q) return;
+    if (el.searchPanel && !el.searchPanel.hidden) {
+      const first = el.searchPanel.querySelector('.search-row');
+      if (first) { first.click(); return; }
+    }
+    if (searchQuery && searchQuery === q && searchMarks.length) { nextSearchHit(); return; }
+    runFullSearch(q).then(() => {
+      const first = el.searchPanel && el.searchPanel.querySelector('.search-row');
+      if (first) first.click();
+    });
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    clearSearch();
+  }
+});
+
+document.addEventListener('click', (event) => {
+  if (!el.searchPanel || el.searchPanel.hidden) return;
+  if (event.target.closest('.search-wrap')) return;
+  closeSearchPanel();
+});
+
+/* ---------- 2. 查找与替换（只在当前这篇） ---------- */
+
+function countOccurrences(text, find) {
+  if (!find) return 0;
+  let count = 0;
+  let pos = text.indexOf(find);
+  while (pos >= 0) {
+    count += 1;
+    pos = text.indexOf(find, pos + find.length);
+  }
+  return count;
+}
+
+function updateReplaceCount() {
+  const find = el.replaceFind.value;
+  if (!find) {
+    el.replaceCount.textContent = '输入查找内容后显示命中数量';
+    return;
+  }
+  const n = countOccurrences(el.editor.value, find);
+  el.replaceCount.textContent = n ? `这篇里命中 ${n} 处` : '这篇里没有找到';
+}
+
+function openReplace() {
+  if (!state.currentId) { toast('先打开一篇笔记', true); return; }
+  el.replace.hidden = false;
+  el.replaceFind.value = searchQuery || el.search.value.trim() || '';
+  el.replaceWith.value = '';
+  updateReplaceCount();
+  el.replaceFind.focus();
+  el.replaceFind.select();
+}
+
+function closeReplace() {
+  el.replace.hidden = true;
+  el.editor.focus();
+}
+
+function replaceNextOne() {
+  const find = el.replaceFind.value;
+  if (!find) { el.replaceFind.focus(); return; }
+  const value = el.editor.value;
+  let from = el.editor.selectionEnd || 0;
+  let pos = value.indexOf(find, from);
+  if (pos < 0) pos = value.indexOf(find, 0);
+  if (pos < 0) { toast('没有找到了', true); updateReplaceCount(); return; }
+  const withText = el.replaceWith.value;
+  const next = value.slice(0, pos) + withText + value.slice(pos + find.length);
+  applyText(next, pos + withText.length);
+  updateReplaceCount();
+}
+
+function replaceAllOccurrences() {
+  const find = el.replaceFind.value;
+  if (!find) { el.replaceFind.focus(); return; }
+  const n = countOccurrences(el.editor.value, find);
+  if (!n) { toast('没有找到了', true); return; }
+  const next = el.editor.value.split(find).join(el.replaceWith.value);
+  applyText(next);
+  toast(`已替换 ${n} 处`);
+  updateReplaceCount();
+}
+
+el.replaceFind.addEventListener('input', updateReplaceCount);
+el.replaceOne.addEventListener('click', replaceNextOne);
+el.replaceAll.addEventListener('click', replaceAllOccurrences);
+el.replaceCancel.addEventListener('click', closeReplace);
+el.replaceFind.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') { event.preventDefault(); replaceNextOne(); }
+  if (event.key === 'Escape') { event.preventDefault(); closeReplace(); }
+});
+el.replaceWith.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') { event.preventDefault(); replaceAllOccurrences(); }
+});
+
+/* ---------- 3. 历史版本抽屉 ---------- */
+
+function fmtClock(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+async function renderHistory() {
+  const body = el.drawerBody;
+  body.textContent = '';
+  const id = state.currentId;
+  if (!id) {
+    body.innerHTML = '<div class="drawer-empty">先打开一篇笔记</div>';
+    return;
+  }
+  const loading = document.createElement('div');
+  loading.className = 'drawer-empty';
+  loading.textContent = '读取版本列表…';
+  body.appendChild(loading);
+
+  let data;
+  try {
+    data = await api(`/api/history?id=${encodeURIComponent(id)}`);
+  } catch (err) {
+    body.innerHTML = `<div class="drawer-empty">读取失败：${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  body.textContent = '';
+
+  const head = document.createElement('div');
+  head.className = 'hist-head';
+  head.innerHTML = `<b>${escapeHtml(id)}</b>`
+    + `<span>每次保存前自动留一份旧版，最多留 30 个</span>`;
+  body.appendChild(head);
+
+  if (!data.items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'drawer-empty';
+    empty.textContent = '还没有历史版本 —— 改完保存一次之后，旧版本就会出现在这里。';
+    body.appendChild(empty);
+    return;
+  }
+
+  const savedAt = el.savedAt ? el.savedAt.textContent : '';
+  const list = document.createElement('div');
+  list.className = 'hist-list';
+
+  data.items.forEach((item, i) => {
+    const row = document.createElement('div');
+    row.className = 'hist-row';
+    row.innerHTML = `<button type="button" class="hist-open" data-name="${escapeHtml(item.name)}">`
+      + `<span class="hist-time">${fmtClock(item.time)}</span>`
+      + `<span class="hist-size">${item.size} 字</span>`
+      + `<span class="hist-badge">${i === 0 ? '最近' : ''}</span></button>`;
+    const panel = document.createElement('div');
+    panel.className = 'hist-panel';
+    panel.hidden = true;
+    row.append(panel);
+
+    row.querySelector('.hist-open').addEventListener('click', async (event) => {
+      event.stopPropagation();
+      if (!panel.hidden) { panel.hidden = true; return; }
+      panel.hidden = false;
+      panel.textContent = '读取中…';
+      try {
+        const snap = await api(`/api/history/read?id=${encodeURIComponent(id)}&name=${encodeURIComponent(item.name)}`);
+        buildHistPanel(panel, snap, item, id);
+      } catch (err) {
+        panel.textContent = `读取失败：${err.message}`;
+      }
+    });
+
+    list.appendChild(row);
+  });
+
+  body.appendChild(list);
+  const foot = document.createElement('div');
+  foot.className = 'hist-foot';
+  foot.textContent = savedAt ? `当前版本：${savedAt}` : '版本保存在 notes/.history/';
+  body.appendChild(foot);
+}
+
+/* ---------- 版本对比（纯前端行级 diff） ---------- */
+
+/** 行级 diff：先剥公共前后缀，再对中间段做 LCS；太大的段落退化成整块增删 */
+function diffLines(oldText, newText) {
+  const a = String(oldText || '').split('\n');
+  const b = String(newText || '').split('\n');
+
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head += 1;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head
+    && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail += 1;
+
+  const am = a.slice(head, a.length - tail);
+  const bm = b.slice(head, b.length - tail);
+  const rows = [];
+  for (let i = 0; i < head; i += 1) rows.push({ t: 'same', s: a[i] });
+
+  if (am.length * bm.length > 1000000) {
+    for (const s of am) rows.push({ t: 'del', s });
+    for (const s of bm) rows.push({ t: 'add', s });
+  } else {
+    const n = am.length;
+    const m = bm.length;
+    const W = m + 1;
+    const dp = new Int32Array((n + 1) * W);
+    for (let i = n - 1; i >= 0; i -= 1) {
+      for (let j = m - 1; j >= 0; j -= 1) {
+        dp[i * W + j] = am[i] === bm[j]
+          ? dp[(i + 1) * W + j + 1] + 1
+          : Math.max(dp[(i + 1) * W + j], dp[i * W + j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (am[i] === bm[j]) { rows.push({ t: 'same', s: am[i] }); i += 1; j += 1; }
+      else if (dp[(i + 1) * W + j] >= dp[i * W + j + 1]) { rows.push({ t: 'del', s: am[i] }); i += 1; }
+      else { rows.push({ t: 'add', s: bm[j] }); j += 1; }
+    }
+    while (i < n) { rows.push({ t: 'del', s: am[i] }); i += 1; }
+    while (j < m) { rows.push({ t: 'add', s: bm[j] }); j += 1; }
+  }
+
+  for (let k = tail; k > 0; k -= 1) rows.push({ t: 'same', s: a[a.length - k] });
+  return rows;
+}
+
+function diffHtml(oldText, newText) {
+  const rows = diffLines(oldText, newText);
+  let add = 0;
+  let del = 0;
+  const body = [];
+  let run = 0;
+  const flushRun = () => {
+    if (run > 6) body.push(`<div class="diff-row diff-skip">⋯ 省略 ${run - 4} 行未变 ⋯</div>`);
+    run = 0;
+  };
+
+  for (const r of rows) {
+    if (r.t === 'same') {
+      run += 1;
+      // 连续未变超过 4 行的，只在头尾各留两行
+      if (run > 4) continue;
+      body.push(`<div class="diff-row diff-same">&#160;${escapeHtml(r.s)}</div>`);
+      continue;
+    }
+    flushRun();
+    if (r.t === 'add') { add += 1; body.push(`<div class="diff-row diff-add">+${escapeHtml(r.s)}</div>`); }
+    else { del += 1; body.push(`<div class="diff-row diff-del">-${escapeHtml(r.s)}</div>`); }
+  }
+  flushRun();
+
+  return `<div class="diff-head"><span class="diff-legend"><b class="diff-plus">+${add}</b> 新增行`
+    + `<b class="diff-minus">−${del}</b> 删除行</span><span class="diff-note">左旧右新，逐行比对</span></div>`
+    + `<pre class="diff-pre">${body.join('') || '<div class="diff-row diff-same">（两份内容完全一样）</div>'}</pre>`;
+}
+
+function buildHistPanel(panel, snap, item, id) {
+  const restore = async () => {
+    try {
+      await flushSave();
+      await api('/api/history/restore', jsonPost({ id, name: item.name }));
+      state.currentId = null;   // 强制 openNote 重新从磁盘读回内容
+      await openNote(id);
+      toast(`已恢复到 ${fmtClock(item.time)} 的版本`);
+      closeDrawer();
+    } catch (err) {
+      toast(`恢复失败：${err.message}`, true);
+    }
+  };
+
+  const showPreview = () => {
+    panel.innerHTML = `<pre class="hist-pre">${escapeHtml(snap.content.slice(0, 4000))}</pre>`
+      + `<div class="hist-actions">`
+      + `<button type="button" class="primary-btn hist-restore">恢复到这一版</button>`
+      + `<button type="button" class="ghost-btn hist-diff">对比当前</button>`
+      + `<span class="hist-tip">恢复前会把当前版本也存一份，不怕覆盖</span></div>`;
+    panel.querySelector('.hist-restore').addEventListener('click', restore);
+    panel.querySelector('.hist-diff').addEventListener('click', showDiff);
+  };
+
+  const showDiff = () => {
+    panel.innerHTML = diffHtml(snap.content, el.editor.value)
+      + `<div class="hist-actions">`
+      + `<button type="button" class="ghost-btn hist-back">← 回到原文预览</button>`
+      + `<button type="button" class="ghost-btn hist-restore">恢复到这一版</button>`
+      + `<span class="hist-tip">对比对象是编辑区里的当前版本</span></div>`;
+    panel.querySelector('.hist-back').addEventListener('click', showPreview);
+    panel.querySelector('.hist-restore').addEventListener('click', restore);
+  };
+
+  showPreview();
+}
+
+if (el.btnHistory) el.btnHistory.addEventListener('click', () => openDrawer('history'));
+
+/* ---------- 3.5 跨笔记待办汇总 ---------- */
+
+async function toggleTodoItem(item, btn) {
+  btn.disabled = true;
+  try {
+    const res = await api('/api/todo/toggle', jsonPost({ id: item.id, line: item.line }));
+    if (state.currentId === item.id) {
+      const lines = el.editor.value.split('\n');
+      if (lines[item.line] && /\[([ xX])\]/.test(lines[item.line])) {
+        lines[item.line] = lines[item.line].replace(/\[([ xX])\]/, res.done ? '[x]' : '[ ]');
+        applyText(lines.join('\n'));
+      }
+      try {
+        const stat = await api(`/api/note/stat?id=${encodeURIComponent(item.id)}`);
+        state.fileStat = { mtime: stat.mtime };
+      } catch { /* 忽略 */ }
+    }
+    toast(res.done ? '已勾选' : '已取消勾选');
+    renderTodos();
+  } catch (err) {
+    btn.disabled = false;
+    toast(`勾选失败：${err.message}`, true);
+  }
+}
+
+async function jumpToTodo(item) {
+  if (state.currentId !== item.id) {
+    await flushSave();
+    await openNote(item.id);
+  }
+  const lines = el.editor.value.split('\n');
+  let idx = item.line;
+  const needle = (item.text || '').slice(0, 30);
+  if (!(lines[idx] || '').includes(needle)) {
+    idx = lines.findIndex((l) => /\[([ xX])\]/.test(l) && needle && l.includes(needle));
+  }
+  if (idx < 0) { toast('这条待办刚被改过，刷新列表再试', true); return; }
+  const start = idx === 0 ? 0 : lines.slice(0, idx).join('\n').length + 1;
+  el.editor.focus();
+  el.editor.setSelectionRange(start, start + lines[idx].length);
+  closeDrawer();
+  setStatus(`已跳到第 ${idx + 1} 行`, 'ok');
+}
+
+async function renderTodos() {
+  const body = el.drawerBody;
+  body.textContent = '';
+  const loading = document.createElement('div');
+  loading.className = 'drawer-empty';
+  loading.textContent = '扫描所有笔记的待办…';
+  body.appendChild(loading);
+
+  let data;
+  try {
+    data = await api('/api/todos');
+  } catch (err) {
+    body.innerHTML = `<div class="drawer-empty">读取失败：${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  body.textContent = '';
+
+  const head = document.createElement('div');
+  head.className = 'hist-head';
+  head.innerHTML = `<b>${data.open} 项未完成 · ${data.done} 项已完成</b>`
+    + `<span>扫的是所有 .md 里的 - [ ] 复选框，勾选会直接改文件</span>`;
+  body.appendChild(head);
+
+  if (!data.items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'drawer-empty';
+    empty.textContent = '还没有待办。在笔记里写 `- [ ] 要做的事` 就会出现在这里。';
+    body.appendChild(empty);
+    return;
+  }
+
+  const buildRow = (item) => {
+    const row = document.createElement('div');
+    row.className = 'todo-row' + (item.done ? ' is-done' : '');
+
+    const check = document.createElement('button');
+    check.type = 'button';
+    check.className = 'todo-check';
+    check.setAttribute('aria-label', item.done ? '取消勾选' : '勾选');
+    check.textContent = item.done ? '✓' : '';
+    check.addEventListener('click', (event) => {
+      event.stopPropagation();
+      toggleTodoItem(item, check);
+    });
+
+    const main = document.createElement('div');
+    main.className = 'todo-main';
+    const text = document.createElement('span');
+    text.className = 'todo-text';
+    text.textContent = item.text || '（空待办）';
+    const meta = document.createElement('span');
+    meta.className = 'todo-meta';
+    meta.textContent = item.id + (item.heading ? ` · ${item.heading}` : '');
+    main.append(text, meta);
+
+    const jump = document.createElement('button');
+    jump.type = 'button';
+    jump.className = 'todo-jump';
+    jump.title = '打开这篇并定位到这一行';
+    jump.textContent = '↗';
+    jump.addEventListener('click', (event) => {
+      event.stopPropagation();
+      jumpToTodo(item);
+    });
+
+    row.append(check, main, jump);
+    return row;
+  };
+
+  const openList = data.items.filter((it) => !it.done);
+  const doneList = data.items.filter((it) => it.done);
+
+  if (openList.length) {
+    const t = document.createElement('div');
+    t.className = 'todo-group-title';
+    t.textContent = `未完成 · ${data.open}`;
+    body.appendChild(t);
+    openList.forEach((it) => body.appendChild(buildRow(it)));
+  }
+  if (doneList.length) {
+    const t = document.createElement('div');
+    t.className = 'todo-group-title';
+    t.textContent = `已完成 · ${data.done}`;
+    body.appendChild(t);
+    doneList.forEach((it) => body.appendChild(buildRow(it)));
+  }
+
+  if (data.total > data.items.length) {
+    const foot = document.createElement('div');
+    foot.className = 'hist-foot';
+    foot.textContent = `只显示前 ${data.items.length} 条，共 ${data.total} 条`;
+    body.appendChild(foot);
+  }
+}
+
+if (el.btnTodo) el.btnTodo.addEventListener('click', () => openDrawer('todo'));
+
+/* ---------- Ctrl+P 命令面板 ---------- */
+
+const PALETTE_COMMANDS = [
+  { name: '新建笔记', hint: 'Ctrl+N', run: () => createNote() },
+  { name: '新建分类（顶层）', hint: '知识库', run: () => newFolder(1) },
+  { name: '新建分类（当前分类下）', hint: '子分类', run: () => newFolder(2) },
+  { name: '保存当前笔记', hint: 'Ctrl+S', run: () => saveNow().then(() => setStatus('已保存', 'ok')) },
+  { name: '查找与替换', hint: 'Ctrl+H', run: () => openReplace() },
+  { name: '全文搜索', hint: 'Ctrl+F', run: () => { el.search.focus(); el.search.select(); } },
+  { name: '全部待办', hint: '跨笔记复选框', run: () => openDrawer('todo') },
+  { name: '历史版本', hint: '当前这一篇', run: () => openDrawer('history') },
+  { name: '写作热力图', hint: '全年', run: () => openDrawer('activity') },
+  { name: '大纲', hint: '当前这一篇', run: () => openDrawer('outline') },
+  { name: '回收站', hint: '已删除的笔记', run: () => openDrawer('trash') },
+  { name: '导出 HTML', hint: '单文件、带样式', run: () => exportHtml() },
+  { name: '快捷键面板', hint: 'Ctrl+/', run: () => openShortcuts() },
+  { name: '切换深色 / 浅色', hint: '主题', run: () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark') },
+];
+
+let paletteIndex = 0;
+let paletteRows = [];
+
+/** 子序列模糊匹配，连续命中加分；不匹配返回 -1 */
+function fuzzyScore(query, text) {
+  const q = query.toLowerCase();
+  const t = text.toLowerCase();
+  if (!q) return 0;
+  let qi = 0;
+  let score = 0;
+  let streak = 0;
+  for (let i = 0; i < t.length && qi < q.length; i += 1) {
+    if (t[i] === q[qi]) {
+      qi += 1;
+      streak += 1;
+      score += 1 + streak * 0.6 + (i === 0 ? 3 : 0);
+    } else {
+      streak = 0;
+    }
+  }
+  return qi === q.length ? score : -1;
+}
+
+function paletteCandidates(rawQuery) {
+  const q = rawQuery.trim();
+  const cmdOnly = q.startsWith('>');
+  const term = cmdOnly ? q.slice(1).trim() : q;
+  const list = [];
+
+  const pushItem = (item, text, extra) => {
+    const score = fuzzyScore(term, text);
+    if (score < 0) return;
+    list.push({ ...item, score: score + (extra || 0) });
+  };
+
+  for (const c of PALETTE_COMMANDS) {
+    pushItem({ kind: 'cmd', label: c.name, hint: c.hint || '', run: c.run }, c.name, 6);
+  }
+  if (!cmdOnly) {
+    for (const n of state.notes) {
+      const base = n.id.split('/').pop();
+      const parent = n.id.includes('/') ? n.id.slice(0, n.id.lastIndexOf('/')) : '';
+      pushItem({ kind: 'note', label: base, hint: parent, id: n.id }, n.id, base.toLowerCase() === term.toLowerCase() ? 20 : 0);
+    }
+  }
+
+  if (!term) return list.slice(0, 24);   // 空输入：保持「命令在前、笔记在后」的原始顺序
+  list.sort((a, b) => b.score - a.score || a.label.length - b.label.length);
+  return list.slice(0, 24);
+}
+
+function renderPalette() {
+  paletteRows = paletteCandidates(el.paletteInput.value);
+  if (paletteIndex >= paletteRows.length) paletteIndex = Math.max(0, paletteRows.length - 1);
+  el.paletteList.textContent = '';
+
+  if (!paletteRows.length) {
+    const empty = document.createElement('div');
+    empty.className = 'palette-empty';
+    empty.textContent = el.paletteInput.value.trim() ? '没有匹配项' : '没有笔记';
+    el.paletteList.appendChild(empty);
+    return;
+  }
+
+  paletteRows.forEach((item, i) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'palette-row' + (i === paletteIndex ? ' active' : '');
+    const icon = document.createElement('span');
+    icon.className = 'palette-icon';
+    icon.textContent = item.kind === 'cmd' ? '›' : '#';
+    const label = document.createElement('span');
+    label.className = 'palette-label';
+    label.textContent = item.label;
+    const hint = document.createElement('span');
+    hint.className = 'palette-hint';
+    hint.textContent = item.hint || '';
+    row.append(icon, label, hint);
+    row.addEventListener('click', () => runPaletteItem(item));
+    row.addEventListener('mousemove', () => {
+      if (paletteIndex !== i) { paletteIndex = i; renderPalette(); }
+    });
+    el.paletteList.appendChild(row);
+  });
+
+  const active = el.paletteList.querySelector('.palette-row.active');
+  if (active) active.scrollIntoView({ block: 'nearest' });
+}
+
+function runPaletteItem(item) {
+  closePalette();
+  if (!item) return;
+  if (item.kind === 'note') {
+    openNote(item.id);
+    return;
+  }
+  try { item.run(); } catch (err) { toast(`执行失败：${err.message}`, true); }
+}
+
+function closePalette() {
+  el.palette.hidden = true;
+  el.paletteInput.value = '';
+  el.paletteList.textContent = '';
+  paletteIndex = 0;
+  paletteRows = [];
+  if (state.currentId) el.editor.focus();
+}
+
+function openPalette() {
+  el.palette.hidden = false;
+  el.paletteInput.value = '';
+  paletteIndex = 0;
+  renderPalette();
+  el.paletteInput.focus();
+  el.paletteInput.select();
+}
+
+el.paletteInput.addEventListener('input', () => {
+  paletteIndex = 0;
+  renderPalette();
+});
+
+el.paletteInput.addEventListener('keydown', (event) => {
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    if (!paletteRows.length) return;
+    const step = event.key === 'ArrowDown' ? 1 : -1;
+    paletteIndex = (paletteIndex + step + paletteRows.length) % paletteRows.length;
+    renderPalette();
+    return;
+  }
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    runPaletteItem(paletteRows[paletteIndex]);
+    return;
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closePalette();
+  }
+});
+
+el.palette.addEventListener('click', (event) => {
+  if (event.target === el.palette) closePalette();
+});
+
+/* ---------- 4. 图片点击放大 ---------- */
+
+let lbScale = 1;
+let lbX = 0;
+let lbY = 0;
+let lbDrag = null;
+
+function applyLightbox() {
+  el.lightboxImg.style.transform = `translate(${lbX}px, ${lbY}px) scale(${lbScale})`;
+}
+
+function openLightbox(src) {
+  if (!src) return;
+  lbScale = 1;
+  lbX = 0;
+  lbY = 0;
+  el.lightboxImg.src = src;
+  applyLightbox();
+  el.lightbox.hidden = false;
+}
+
+function closeLightbox() {
+  el.lightbox.hidden = true;
+  el.lightboxImg.src = '';
+  lbDrag = null;
+}
+
+el.lightboxImg.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  const next = lbScale * (event.deltaY > 0 ? 0.88 : 1.14);
+  lbScale = Math.min(6, Math.max(0.35, next));
+  applyLightbox();
+}, { passive: false });
+
+el.lightboxImg.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return;
+  lbDrag = { x: event.clientX, y: event.clientY, ox: lbX, oy: lbY, moved: false };
+  try { el.lightboxImg.setPointerCapture(event.pointerId); } catch { /* 忽略 */ }
+});
+
+el.lightboxImg.addEventListener('pointermove', (event) => {
+  if (!lbDrag) return;
+  const dx = event.clientX - lbDrag.x;
+  const dy = event.clientY - lbDrag.y;
+  if (Math.abs(dx) + Math.abs(dy) > 3) lbDrag.moved = true;
+  lbX = lbDrag.ox + dx;
+  lbY = lbDrag.oy + dy;
+  applyLightbox();
+});
+
+el.lightboxImg.addEventListener('pointerup', (event) => {
+  const wasMoved = lbDrag && lbDrag.moved;
+  lbDrag = null;
+  try { el.lightboxImg.releasePointerCapture(event.pointerId); } catch { /* 已释放 */ }
+  if (!wasMoved) closeLightbox();
+});
+
+el.lightbox.addEventListener('click', (event) => {
+  if (event.target === el.lightbox) closeLightbox();
+});
+
+/* ---------- 5. 快捷键面板 ---------- */
+
+const SHORTCUT_ROWS = [
+  ['Ctrl + P', '命令面板：模糊跳转任意笔记 / 执行命令'],
+  ['Ctrl + B', '加粗选中文本（无选中插入占位词）'],
+  ['Ctrl + I', '斜体'],
+  ['Ctrl + K', '插入链接，光标停在 url 上'],
+  ['Ctrl + Shift + 5', '行内代码'],
+  ['Ctrl + S', '立即保存（平时 0.7 秒自动保存）'],
+  ['Ctrl + N', '新建笔记'],
+  ['Ctrl + F', '聚焦侧栏搜索框'],
+  ['Ctrl + H', '查找与替换（只在当前这篇）'],
+  ['Ctrl + /', '打开这个快捷键面板'],
+  ['Enter', '列表 / 任务 / 引用自动续行，表格补一行'],
+  ['Tab', '表格里跳到下一格，否则插入两个空格'],
+  ['Ctrl + Enter', '预览就地编辑：保存当前块'],
+  ['Esc', '取消就地编辑 / 关闭弹层'],
+  ['滚轮（灯箱里）', '缩放图片，拖拽平移'],
+];
+
+function openShortcuts() {
+  el.shortcutsList.innerHTML = SHORTCUT_ROWS.map(([key, desc]) => `<div class="sc-row">`
+    + `<kbd>${escapeHtml(key)}</kbd><span>${escapeHtml(desc)}</span></div>`).join('');
+  el.shortcuts.hidden = false;
+}
+
+function closeShortcuts() {
+  el.shortcuts.hidden = true;
+}
+
+el.shortcutsClose.addEventListener('click', closeShortcuts);
+el.shortcuts.addEventListener('click', (event) => {
+  if (event.target === el.shortcuts) closeShortcuts();
+});
+
+document.addEventListener('keydown', (event) => {
+  const ctrl = event.ctrlKey || event.metaKey;
+
+  if (event.key === 'Escape') {
+    if (!el.palette.hidden) { closePalette(); return; }
+    if (!el.lightbox.hidden) { closeLightbox(); return; }
+    if (!el.shortcuts.hidden) { closeShortcuts(); return; }
+    if (!el.replace.hidden) { closeReplace(); return; }
+    if (el.searchPanel && !el.searchPanel.hidden) { closeSearchPanel(); return; }
+  }
+
+  if (!ctrl) return;
+  if (!el.palette.hidden) return;   // 命令面板自己处理按键
+
+  if (event.key === '/' || event.key === '?') {
+    event.preventDefault();
+    if (el.shortcuts.hidden) openShortcuts();
+    else closeShortcuts();
+    return;
+  }
+
+  if (event.key.toLowerCase() === 'h' && !event.shiftKey && !event.altKey) {
+    if (!state.currentId) return;
+    event.preventDefault();
+    openReplace();
+  }
+});
+
+init();
