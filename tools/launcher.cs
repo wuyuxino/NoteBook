@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
 
-class LocalNoteLauncher
+class NoteBookLauncher
 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
@@ -139,7 +139,7 @@ class LocalNoteLauncher
     static void Fail(string msg)
     {
         Log("ERROR " + msg);
-        try { MessageBoxW(IntPtr.Zero, msg, "LocalNote", 0x10); } catch { }
+        try { MessageBoxW(IntPtr.Zero, msg, "NoteBook", 0x10); } catch { }
     }
 
     static void Log(string msg)

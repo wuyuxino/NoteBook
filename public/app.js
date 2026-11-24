@@ -1,18 +1,39 @@
 'use strict';
 
 /* ================================================================
- *  LocalNote 前端
+ *  NoteBook 前端
  *  —— 源码编辑 + 实时预览，Markdown 扩展语法见 README
  * ================================================================ */
 
 const LS = {
-  theme: 'localnote.theme',
-  mode: 'localnote.mode',
-  last: 'localnote.lastId',
-  collapsed: 'localnote.collapsed',
-  sidebarWidth: 'localnote.sidebarWidth',
-  splitRatio: 'localnote.splitRatio',
+  theme: 'notebook.theme',
+  mode: 'notebook.mode',
+  last: 'notebook.lastId',
+  collapsed: 'notebook.collapsed',
+  sidebarWidth: 'notebook.sidebarWidth',
+  splitRatio: 'notebook.splitRatio',
 };
+
+/* 一次性迁移：旧版本 localStorage 键 localnote.* → notebook.*，保留主题 / 布局 / 上次打开笔记等偏好 */
+(function migrateLegacyLs() {
+  const legacy = {
+    theme: 'localnote.theme',
+    mode: 'localnote.mode',
+    last: 'localnote.lastId',
+    collapsed: 'localnote.collapsed',
+    sidebarWidth: 'localnote.sidebarWidth',
+    splitRatio: 'localnote.splitRatio',
+  };
+  for (const key of Object.keys(LS)) {
+    try {
+      if (localStorage.getItem(LS[key]) == null) {
+        const old = localStorage.getItem(legacy[key]);
+        if (old != null) localStorage.setItem(LS[key], old);
+      }
+      localStorage.removeItem(legacy[key]);
+    } catch { /* 隐私模式忽略 */ }
+  }
+})();
 
 const el = {
   list: document.getElementById('note-list'),

@@ -1,2 +1,2 @@
 @echo off
-start "" "%~dp0LocalNote.exe"
+start "" "%~dp0NoteBook.exe"

@@ -1,17 +1,16 @@
 # NoteBook
 
 > 界面上的产品名已改为 **NoteBook**（左上角品牌 + 欢迎页 + 窗口默认标题），图标换成了 `public/logo.svg`（矢量）+ `app.ico`（多尺寸）。
-> 目录名、`LocalNote.exe`、`localnote.*` 这些 localStorage 键名保持原样，免得搬动文件和丢设置。
 
 一个类似 Obsidian / 语雀的本地离线 Markdown 笔记客户端。零依赖、不联网、不需要 `npm install`，笔记就是本机的一堆 `.md` 文件。
 
 ## 启动（无窗口）
 
-**双击 `启动 LocalNote.lnk`**（或 `start.vbs`）。
+**双击 `NoteBook.exe`**（或 `start.vbs` / `start.bat`）。
 
-整个过程没有任何命令行黑框：快捷方式 → `LocalNote.exe`（Windows GUI 程序，无控制台）→ 用 node 隐藏拉起 `server.js` → 服务自动弹出 Chrome/Edge 的独立窗口。
+整个过程没有任何命令行黑框：快捷方式 → `NoteBook.exe`（Windows GUI 程序，无控制台）→ 用 node 隐藏拉起 `server.js` → 服务自动弹出 Chrome/Edge 的独立窗口。
 
-`LocalNote.exe` 找 node 的顺序是：**先看自己目录下的 `node.exe`（便携版，目录里已经放了一份 v25.8.2）**，找不到再扫 `PATH`、`Program Files\nodejs`、`%LOCALAPPDATA%\Programs\nodejs`、nvm 的 `NVM_HOME`/`NVM_SYMLINK`/`C:\nvm4w\nodejs`，最后看注册表 `App Paths`。所以整个目录拷到别的电脑、插 U 盘都能直接双击运行，不用装 Node。
+`NoteBook.exe` 找 node 的顺序是：**先看自己目录下的 `node.exe`（便携版，目录里已经放了一份 v25.8.2）**，找不到再扫 `PATH`、`Program Files\nodejs`、`%LOCALAPPDATA%\Programs\nodejs`、nvm 的 `NVM_HOME`/`NVM_SYMLINK`/`C:\nvm4w\nodejs`，最后看注册表 `App Paths`。所以整个目录拷到别的电脑、插 U 盘都能直接双击运行，不用装 Node。
 
 
 - **有未保存改动时点右上角 X 会先问一句**：浏览器弹"要离开此网站吗？"，点"取消"就留在页面；已保存的笔记直接关闭，不再每次都打扰
@@ -23,18 +22,17 @@
 - 异常残留进程：双击 `stop.bat`
 - 想看到实时输出调试：在该目录执行 `node server.js`（前台模式）
 
-> 快捷方式里存的是绝对路径。如果把整个目录搬走，直接双击目录里的 `LocalNote.exe` 即可（它按自己所在目录定位 `server.js`），或重新生成快捷方式。
+> 如果把整个目录搬走，直接双击目录里的 `NoteBook.exe` 即可（它按自己所在目录定位 `server.js`）；需要桌面快捷方式可另行发送一个。
 
 ## 目录结构
 
 ```
-LocalNote/
+NoteBook/
 ├─ server.js              后端服务（Node 内置模块，零依赖）
 ├─ node.exe               便携版 Node.js（v25.8.2，启动器优先用它，换机免安装）
-├─ LocalNote.exe          启动器（Windows GUI 程序，双击无黑框）
-├─ 启动 LocalNote.lnk      双击启动的快捷方式（指向 LocalNote.exe）
-├─ start.vbs              备用入口（转调 LocalNote.exe）
-├─ start.bat              备用入口（转调 LocalNote.exe）
+├─ NoteBook.exe          启动器（Windows GUI 程序，双击无黑框）
+├─ start.vbs              备用入口（转调 NoteBook.exe）
+├─ start.bat              备用入口（转调 NoteBook.exe）
 ├─ stop.bat               结束后台服务（应急用）
 ├─ app.ico                程序图标
 ├─ tools/launcher.cs      启动器源码（改 exe 时用 csc 重新编译）
@@ -54,7 +52,7 @@ LocalNote/
 
 | 类别 | 是否入库 | 说明 |
 | --- | --- | --- |
-| `server.js` / `public/` / `tools/` / 启动脚本 / `app.ico` / `node.exe` / `LocalNote.exe` | ✅ 入库 | 程序与便携运行时，更新时随仓库覆盖 |
+| `server.js` / `public/` / `tools/` / 启动脚本 / `app.ico` / `node.exe` / `NoteBook.exe` | ✅ 入库 | 程序与便携运行时，更新时随仓库覆盖 |
 | `notes/NoteBook 使用指南.md` | ✅ 入库 | 唯一随仓库走的模板笔记；clone 下来就是这份 |
 | `notes/` 下其余 `.md` 笔记、分类子目录 | ❌ 忽略 | 本机私有内容 |
 | `notes/assets/` 附件、`notes/.history/` 快照、`notes/.trash/` 回收站、`notes/.order.json` 排序表 | ❌ 忽略 | 本机运行产物，首次启动会自动建目录 |
@@ -295,7 +293,7 @@ int main() { std::cout << "hi"; }
 ### 双向链接
 
 ```markdown
-这里引用另一篇：[[欢迎使用 LocalNote]]
+这里引用另一篇：[[欢迎使用 NoteBook]]
 ```
 
 点击跳转；笔记不存在时显示灰色虚线，点一下按该名字新建。

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * LocalNote —— 本地 Markdown 笔记服务
+ * NoteBook —— 本地 Markdown 笔记服务
  *
  * 零依赖，只用 Node.js 内置模块，不需要 npm install。
  * 笔记全部以 .md 纯文本文件保存在同目录的 notes/ 中，
@@ -1687,14 +1687,14 @@ let shutdownPending = false;
 
 /** 收到"窗口关闭"信标后：等 5.2 秒，确认没有新心跳（页面刷新或用户点了"取消"）再退出 */
 function scheduleShutdown() {
-  if (process.env.LOCALNOTE_KEEPALIVE === '1') return;
+  if (process.env.NOTEBOOK_KEEPALIVE === '1' || process.env.LOCALNOTE_KEEPALIVE === '1') return;
   if (shutdownPending) return;
   shutdownPending = true;
   const beaconAt = Date.now();
   setTimeout(() => {
     shutdownPending = false;
     if (lastActivity <= beaconAt + 200) {
-      log('窗口已关闭，LocalNote 服务退出。');
+      log('窗口已关闭，NoteBook 服务退出。');
       process.exit(0);
     }
     // 否则视为页面刷新 / 关闭被取消，仍有客户端在用，取消退出
@@ -1713,8 +1713,8 @@ setInterval(() => {
     return;
   }
   if (hasClient && now - lastActivity > 10 * 60 * 1000) {
-    if (process.env.LOCALNOTE_KEEPALIVE !== '1') {
-      log('长时间没有客户端心跳，LocalNote 服务退出。');
+    if ((process.env.NOTEBOOK_KEEPALIVE !== '1' && process.env.LOCALNOTE_KEEPALIVE !== '1')) {
+      log('长时间没有客户端心跳，NoteBook 服务退出。');
       process.exit(0);
     }
   }
@@ -1739,11 +1739,11 @@ const server = http.createServer(async (req, res) => {
 let windowOpened = false;
 
 function openWindow() {
-  if (process.env.LOCALNOTE_NO_OPEN === '1' || windowOpened) return;
+  if (process.env.NOTEBOOK_NO_OPEN === '1' || process.env.LOCALNOTE_NO_OPEN === '1' || windowOpened) return;
   windowOpened = true;
   const url = `http://${HOST}:${PORT}/`;
   const candidates = [
-    process.env.LOCALNOTE_BROWSER,
+    process.env.NOTEBOOK_BROWSER || process.env.LOCALNOTE_BROWSER,
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
     'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
@@ -1755,7 +1755,7 @@ function openWindow() {
     log(`未找到 Chrome/Edge，请手动用浏览器打开：${url}`);
     return;
   }
-  const profile = path.join(process.env.LOCALAPPDATA || ROOT, 'LocalNoteProfile');
+  const profile = path.join(process.env.LOCALAPPDATA || ROOT, 'NoteBookProfile');
   const args = [
     `--app=${url}`,
     `--user-data-dir=${profile}`,
@@ -1772,7 +1772,7 @@ function openWindow() {
 
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
-    log(`端口 ${PORT} 已被占用：LocalNote 可能已经在运行，直接打开窗口。`);
+    log(`端口 ${PORT} 已被占用：NoteBook 可能已经在运行，直接打开窗口。`);
     openWindow();
     setTimeout(() => process.exit(0), 1500);
     return;
@@ -1794,7 +1794,7 @@ async function warmupCache() {
 }
 
 server.listen(PORT, HOST, () => {
-  log('LocalNote 已启动');
+  log('NoteBook 已启动');
   log(`  地址：http://${HOST}:${PORT}`);
   log(`  笔记目录：${NOTES_DIR}`);
   log('  关闭窗口后服务会自动退出');
