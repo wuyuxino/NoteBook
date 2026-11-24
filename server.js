@@ -68,7 +68,9 @@ const ASSET_TYPES_EXT = {};
 for (const ext of new Set(Object.values(ASSET_TYPES))) ASSET_TYPES_EXT[ext] = ext;
 
 function extFromFileName(name) {
-  const e = path.extname(String(name || '')).toLowerCase();
+  let decoded = String(name || '');
+  try { decoded = decodeURIComponent(decoded); } catch { /* 不是百分号编码就原样用 */ }
+  const e = path.extname(decoded).toLowerCase();
   return ASSET_TYPES_EXT[e] || null;
 }
 

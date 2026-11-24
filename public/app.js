@@ -2106,7 +2106,8 @@ async function uploadAssetFile(file) {
       method: 'POST',
       headers: {
         'Content-Type': payload.type || 'application/octet-stream',
-        'X-File-Name': payload.name || '',
+        // header 值必须是 Latin-1 可编码字符，中文名先百分号编码，否则浏览器直接抛非 ISO-8859-1 错误
+        'X-File-Name': encodeURIComponent(payload.name || ''),
       },
       body: payload,
     });
