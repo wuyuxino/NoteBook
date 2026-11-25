@@ -299,9 +299,12 @@ function mediaCardHtml(kind, name, src) {
 
 const BADGE_COLORS = ['purple', 'blue', 'green', 'orange', 'red', 'gray'];
 
-function inlineMd(raw) {
+function inlineMd(raw, lineNo) {
   const slots = [];
   const stash = (html) => { slots.push(html); return `\u0001${slots.length - 1}\u0001`; };
+  const hasLine = Number.isInteger(lineNo) && lineNo >= 0;
+  let badgeIdx = 0;
+  let progIdx = 0;
   let s = String(raw == null ? '' : raw);
 
   // 行内代码（原文保护）
@@ -316,13 +319,17 @@ function inlineMd(raw) {
   // 状态徽章 [!通过] / [!通过:green]
   s = s.replace(/\[!([^\]\n:]+?)(?::([A-Za-z]+))?\]/g, (_, text, color) => {
     const c = BADGE_COLORS.indexOf(String(color || '').toLowerCase()) >= 0 ? String(color).toLowerCase() : 'purple';
-    return stash(`<span class="badge b-${c}">${escapeHtml(text.trim())}</span>`);
+    const attrs = hasLine ? ` data-edit="badge" data-edit-line="${lineNo}" data-edit-idx="${badgeIdx}"` : '';
+    badgeIdx += 1;
+    return stash(`<span class="badge b-${c}"${attrs}>${escapeHtml(text.trim())}</span>`);
   });
 
   // 进度条 {{60%}} / {{60%|说明}}
   s = s.replace(/\{\{(\d{1,3})%(?:\|([^}]*))?\}\}/g, (_, pct, label) => {
     const v = Math.max(0, Math.min(100, Number(pct)));
-    return stash(`<span class="prog-row"><span class="prog"><i style="width:${v}%"></i></span>`
+    const attrs = hasLine ? ` data-edit="prog" data-edit-line="${lineNo}" data-edit-idx="${progIdx}"` : '';
+    progIdx += 1;
+    return stash(`<span class="prog-row"${attrs}><span class="prog"><i style="width:${v}%"></i></span>`
       + `<span class="prog-label">${escapeHtml(label ? label.trim() : `${v}%`)}</span></span>`);
   });
 
@@ -361,14 +368,19 @@ function isTableSep(line) {
   return /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(line);
 }
 
+/** 一行竖线开头、且下一行是分隔行 → 视为一个表格的表头起始 */
+function isTableStart(ln, next) {
+  return !!ln && /^\s*\|/.test(ln.text) && !!next && isTableSep(next.text);
+}
+
 function alignAttr(a) {
   return a ? ` style="text-align:${a}"` : '';
 }
 
 function tableHtml(header, aligns, rows) {
-  const th = header.map((c, k) => `<th${alignAttr(aligns[k])}>${inlineMd(c)}</th>`).join('');
-  const trs = rows.map((r) => `<tr>${header
-    .map((_, k) => `<td${alignAttr(aligns[k])}>${inlineMd(r[k] || '')}</td>`)
+  const th = header.map((c, k) => `<th data-cell-r="0" data-cell-c="${k}"${alignAttr(aligns[k])}>${inlineMd(c)}</th>`).join('');
+  const trs = rows.map((r, i) => `<tr>${header
+    .map((_, k) => `<td data-cell-r="${i + 1}" data-cell-c="${k}"${alignAttr(aligns[k])}>${inlineMd(r[k] || '')}</td>`)
     .join('')}</tr>`).join('');
   return `<div class="table-wrap"><table><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table></div>`;
 }
@@ -394,6 +406,56 @@ function highlightCode(code, lang) {
   }
 }
 
+/* ---------- 粘贴来的 HTML 表格：白名单清洗后保留合并单元格 ---------- */
+const TABLE_TAG_ALLOWED = new Set(['table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'colgroup', 'col', 'caption']);
+const TABLE_INLINE_ALLOWED = new Set(['strong', 'b', 'em', 'i', 'code', 'br', 'a', 'span', 'p', 'ul', 'ol', 'li']);
+const TABLE_ATTR_ALLOWED = {
+  th: ['rowspan', 'colspan', 'align', 'width', 'valign'],
+  td: ['rowspan', 'colspan', 'align', 'width', 'valign'],
+  col: ['span', 'width'],
+  colgroup: ['span'],
+  a: ['href'],
+};
+
+/** 清洗一段 HTML 表格：只保留表格结构 + 少量内联标签与安全属性，剥离脚本 / 事件 / 危险链接。返回安全的 table HTML 字符串。 */
+function sanitizeTableHtml(html) {
+  const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+  const table = doc.querySelector('table');
+  if (!table) return '';
+  table.querySelectorAll('script,style,iframe,object,embed,link,meta,noscript,svg').forEach((el) => el.remove());
+
+  const cleanAttrs = (el) => {
+    const tag = el.tagName.toLowerCase();
+    const allow = TABLE_ATTR_ALLOWED[tag] || [];
+    Array.from(el.attributes).forEach((at) => {
+      const name = at.name.toLowerCase();
+      if (!allow.includes(name)) { el.removeAttribute(at.name); return; }
+      if (name.startsWith('on')) el.removeAttribute(at.name);
+    });
+    if (tag === 'a') {
+      const href = (el.getAttribute('href') || '').trim();
+      if (/^\s*javascript:/i.test(href)) el.removeAttribute('href');
+    }
+  };
+
+  const walk = (node) => {
+    Array.from(node.childNodes).forEach((child) => {
+      if (child.nodeType !== 1) return;
+      const tag = child.tagName.toLowerCase();
+      cleanAttrs(child);
+      if (TABLE_TAG_ALLOWED.has(tag) || TABLE_INLINE_ALLOWED.has(tag)) {
+        walk(child);
+      } else {
+        // 不在白名单的元素：去掉标签本身，把文本 / 子节点提上来
+        while (child.firstChild) node.insertBefore(child.firstChild, child);
+        node.removeChild(child);
+      }
+    });
+  };
+  walk(table);
+  return table.outerHTML;
+}
+
 function codeBlockHtml(lang, code) {
   const lower = String(lang || '').toLowerCase();
   if (lower === 'mermaid') {
@@ -402,6 +464,34 @@ function codeBlockHtml(lang, code) {
       + `<button type="button" class="copy-btn">复制源码</button></div>`
       + `<pre class="mermaid-src" hidden>${escapeHtml(code)}</pre>`
       + `<div class="mermaid">${escapeHtml(code)}</div></div>`;
+  }
+  if (lower === 'html' || lower === 'htm') {
+    // 片段补一层基础外壳；本身已是完整 <html> 文档就原样用
+    const framed = /<html[\s>]/i.test(code);
+    const srcdoc = framed ? code
+      : '<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;box-sizing:border-box;font-family:Roboto,"PingFang SC","Segoe UI",Arial,sans-serif;}body{padding:12px;}</style></head><body>' + code + '</body></html>';
+    return `<div class="code-block html-block">`
+      + `<div class="code-head"><span class="code-lang">html</span>`
+      + `<button type="button" class="html-toggle">源码</button>`
+      + `<button type="button" class="copy-btn">复制</button></div>`
+      + `<div class="html-view">`
+      + `<iframe class="html-frame" sandbox="allow-same-origin" loading="lazy" title="HTML 预览" srcdoc="${escapeHtml(srcdoc)}"></iframe>`
+      + `<pre class="html-src" hidden><code>${escapeHtml(code)}</code></pre>`
+      + `</div></div>`;
+  }
+  if (lower === 'html-table' || lower === 'table-html' || lower === 'tablehtml') {
+    const safe = sanitizeTableHtml(code);
+    const preview = safe
+      ? `<div class="html-table-frame">${safe}</div>`
+      : `<pre class="html-src"><code>${escapeHtml(code)}</code></pre>`;
+    const src = safe
+      ? `<pre class="html-src" hidden><code>${escapeHtml(code)}</code></pre>`
+      : '';
+    return `<div class="code-block html-table-block">`
+      + `<div class="code-head"><span class="code-lang">表格</span>`
+      + `<button type="button" class="html-toggle">源码</button>`
+      + `<button type="button" class="copy-btn">复制</button></div>`
+      + `<div class="html-view">${preview}${src}</div></div>`;
   }
   const colored = highlightCode(code, lower);
   const inner = colored === null ? escapeHtml(code) : colored;
@@ -567,22 +657,23 @@ function renderTimeline(innerLines, knownDates, numbered) {
     const when = parts.length > 1 ? parts[0] : '';
     const title = parts.length > 1 ? parts[1] : parts[0];
     const desc = parts.slice(2).join(' | ');
-    rows.push({ when, title, desc });
+    rows.push({ no: ln.no, when, title, desc });
   }
-  if (!rows.length) rows.push({ when: '', title: '在这里写 - 日期 | 标题 | 说明', desc: '' });
+  if (!rows.length) rows.push({ no: null, when: '', title: '在这里写 - 日期 | 标题 | 说明', desc: '' });
   const cls = numbered ? 'steps-block' : 'timeline-block';
   const body = rows.map((r, i) => {
     const dot = numbered ? `<span class="tl-dot">${i + 1}</span>` : '<span class="tl-dot"></span>';
+    const lineAttr = Number.isInteger(r.no) ? ` data-edit-line="${r.no}"` : '';
+    const whenHtml = r.when ? `<span class="tl-when" data-edit="tl-when"${lineAttr}>${inlineMd(r.when, r.no)}</span>` : '';
+    const titleHtml = `<div class="tl-title" data-edit="tl-title"${lineAttr}>${inlineMd(r.title, r.no)}</div>`;
+    const descHtml = r.desc ? `<div class="tl-desc" data-edit="tl-desc"${lineAttr}>${inlineMd(r.desc, r.no)}</div>` : '';
     return `<li class="tl-item"><span class="tl-mark">${dot}</span>`
-      + `<div class="tl-body">${r.when ? `<span class="tl-when">${inlineMd(r.when)}</span>` : ''}`
-      + `<div class="tl-title">${inlineMd(r.title)}</div>`
-      + (r.desc ? `<div class="tl-desc">${inlineMd(r.desc)}</div>` : '')
-      + `</div></li>`;
+      + `<div class="tl-body">${whenHtml}${titleHtml}${descHtml}</div></li>`;
   }).join('');
   return `<ul class="${cls}">${body}</ul>`;
 }
 
-function renderLinkCard(arg) {
+function renderLinkCard(arg, lineNo) {
   const raw = String(arg || '').trim();
   let url = '';
   let title = raw;
@@ -597,10 +688,11 @@ function renderLinkCard(arg) {
       + '<div class="link-main"><div class="link-title">标题没写对</div>'
       + '<div class="link-desc">写法：::: link 标题 https://example.com</div></div></div>';
   }
+  const lineAttr = Number.isInteger(lineNo) ? ` data-edit-line="${lineNo}"` : '';
   return `<a class="link-card" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">`
     + `<span class="link-icon">🔗</span><div class="link-main">`
-    + `<div class="link-title">${inlineMd(title)}</div>`
-    + `<div class="link-desc">${escapeHtml(host || url)}</div></div>`
+    + `<div class="link-title" data-edit="link-title"${lineAttr}>${inlineMd(title, lineNo)}</div>`
+    + `<div class="link-desc" data-edit="link-url"${lineAttr}>${escapeHtml(host || url)}</div></div>`
     + `<span class="link-go">↗</span></a>`;
 }
 
@@ -617,21 +709,25 @@ function renderContainer(type, arg, innerLines, knownDates, lineNo) {
   if (type === 'grid' || type === 'gallery') return renderGrid(arg, innerLines);
   if (type === 'timeline') return renderTimeline(innerLines, knownDates, false);
   if (type === 'steps') return renderTimeline(innerLines, knownDates, true);
-  if (type === 'link') return renderLinkCard(arg);
+  if (type === 'link') return renderLinkCard(arg, lineNo);
 
   const bodyHtml = innerLines.length ? parseBlocks(innerLines, knownDates) : '';
+  const titleAttr = Number.isInteger(lineNo) ? ` data-edit-line="${lineNo}"` : '';
 
   if (type === 'fold' || type === 'details') {
-    return `<details class="fold"><summary>${inlineMd(arg || '展开')}</summary>`
+    return `<details class="fold"><summary><span class="fold-title-text" data-edit="fold-title"${titleAttr}>${inlineMd(arg || '展开', lineNo)}</span></summary>`
       + `<div class="fold-body">${bodyHtml}</div></details>`;
   }
 
   const meta = CALLOUT_META[type] || CALLOUT_META.info;
   const cls = CALLOUT_META[type] ? type : 'info';
-  const title = inlineMd(stripLeadingEmoji(arg || '') || meta.label);
+  const title = inlineMd(stripLeadingEmoji(arg || '') || meta.label, lineNo);
+  const typeBtn = Number.isInteger(lineNo)
+    ? `<button type="button" class="callout-type-btn" data-line="${lineNo}" data-type="${cls}" title="切换颜色 / 图标">🎨</button>`
+    : '';
   return `<div class="callout callout-${cls}">`
     + `<div class="callout-head"><span class="callout-icon">${meta.icon}</span>`
-    + `<span class="callout-title">${title}</span></div>`
+    + `<span class="callout-title" data-edit="callout-title"${titleAttr}>${title}</span>${typeBtn}</div>`
     + `<div class="callout-body">${bodyHtml}</div></div>`;
 }
 
@@ -734,6 +830,8 @@ function parseBlocks(lines, knownDates) {
       let j = i + 2;
       const rows = [];
       while (j < lines.length && /^\s*\|/.test(lines[j].text)) {
+        // 下一行是分隔行 → 当前行是下一个表的表头，停止吞并
+        if (j + 1 < lines.length && isTableSep(lines[j + 1].text)) break;
         rows.push(splitRow(lines[j].text));
         j += 1;
       }
@@ -754,7 +852,7 @@ function parseBlocks(lines, knownDates) {
         if (hd) { hid = hd.id; renderCtx.headIndex += 1; }
       }
       const idAttr = hid ? ` id="${hid}"` : '';
-      out.push(withRange(`<h${lv}${idAttr}>${inlineMd(h[2])}</h${lv}>`, cur.no));
+      out.push(withRange(`<h${lv}${idAttr}>${inlineMd(h[2], cur.no)}</h${lv}>`, cur.no));
       i += 1;
       continue;
     }
@@ -796,14 +894,14 @@ function parseBlocks(lines, knownDates) {
           out.push(withRange(
             `<li class="task-item${checked ? ' done' : ''}">`
             + `<label class="task-label"><input type="checkbox" class="task-check" data-line="${cur.no}"${checked ? ' checked' : ''}>`
-            + `<span class="task-text">${inlineMd(task[2])}</span></label></li>`,
+            + `<span class="task-text" data-edit="todo" data-edit-line="${cur.no}">${inlineMd(task[2], cur.no)}</span></label></li>`,
             cur.no,
           ));
         } else {
-          out.push(withRange(`<li>${inlineMd(ulm[1])}</li>`, cur.no));
+          out.push(withRange(`<li>${inlineMd(ulm[1], cur.no)}</li>`, cur.no));
         }
       } else {
-        out.push(withRange(`<li>${inlineMd(olm[1])}</li>`, cur.no));
+        out.push(withRange(`<li>${inlineMd(olm[1], cur.no)}</li>`, cur.no));
       }
       i += 1;
       continue;
@@ -812,13 +910,13 @@ function parseBlocks(lines, knownDates) {
     // ---- 段落（保留换行） ----
     closeList();
     const startNo = cur.no;
-    const buf = [text];
+    const buf = [{ text, no: cur.no }];
     i += 1;
-    while (i < lines.length && !/^\s*$/.test(lines[i].text) && !isBlockStart(lines[i].text)) {
-      buf.push(lines[i].text);
+    while (i < lines.length && !/^\s*$/.test(lines[i].text) && !isBlockStart(lines[i].text) && !isTableStart(lines[i], lines[i + 1])) {
+      buf.push({ text: lines[i].text, no: lines[i].no });
       i += 1;
     }
-    out.push(withRange(`<p>${buf.map(inlineMd).join('<br>')}</p>`, startNo, lines[i - 1].no));
+    out.push(withRange(`<p>${buf.map((l) => inlineMd(l.text, l.no)).join('<br>')}</p>`, startNo, lines[i - 1].no));
   }
 
   closeList();
@@ -1381,14 +1479,58 @@ function scheduleMermaid() {
   mermaidTimer = setTimeout(renderMermaidInPreview, 140);
 }
 
+/** 单个 HTML 沙箱 iframe：按内部内容高度回写，避免出现大片空白或内部滚动条 */
+function fitHtmlFrame(frame) {
+  const doc = frame.contentDocument;
+  if (!doc) return;
+  const h = Math.max(
+    doc.body ? doc.body.scrollHeight : 0,
+    doc.documentElement ? doc.documentElement.scrollHeight : 0,
+  );
+  if (h > 0) frame.style.height = (h + 4) + 'px';
+}
+
+/** 给预览里所有 HTML iframe 挂高度自适应；已加载的直接量，未加载的等 load 后再量；load 后延迟复量一次，兜住图片 / 字体异步回流 */
+function setupHtmlFrames() {
+  Array.from(el.preview.querySelectorAll('.html-frame')).forEach((frame) => {
+    frame.addEventListener('load', () => {
+      fitHtmlFrame(frame);
+      setTimeout(() => fitHtmlFrame(frame), 200);
+    }, { once: true });
+    fitHtmlFrame(frame);
+  });
+}
+
+/** 折叠标题文字：单独挂编辑入口，阻止冒泡到 summary，避免抢走原生展开 / 收起 */
+function setupFoldTitleHooks() {
+  Array.from(el.preview.querySelectorAll('.fold-title-text')).forEach((span) => {
+    span.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      startInlineEdit(span);
+    });
+  });
+}
+
 function renderPreview() {
-  if (blockEditState) return;   // 正在就地编辑时不要重绘，否则编辑框会被冲掉
+  if (blockEditState || cellEditState || inlineEditState) return;   // 正在就地编辑时不要重绘，否则编辑框会被冲掉
   knownNotes = new Set(state.notes.map((n) => n.id));
   if (state.currentId) knownNotes.add(state.currentId);
+  // 重绘前先记住预览滚动比例；innerHTML 整体重建会让新内容重新布局，
+  // 若不按比例恢复，预览会被甩回顶部并触发反向联动，长文输入时表现为滚动条 / 画面抖动
+  const ratio = scrollRatioOf(el.previewPane);
   el.preview.innerHTML = mdToHtml(el.editor.value);
   scheduleMermaid();
+  setupHtmlFrames();
+  setupFoldTitleHooks();
   if (state.calZoomLine !== null) syncCalZoom();
   if (searchQuery) highlightPreviewQuery(false);
+  // 恢复期间冻结联动，恢复动作本身触发的 scroll 事件不再回写编辑器
+  scrollSyncUntil = Date.now() + 150;
+  requestAnimationFrame(() => {
+    applyScrollRatio(el.previewPane, ratio);
+    scrollSyncUntil = Date.now() + 150;
+  });
 }
 
 function updateWordCount() {
@@ -1410,6 +1552,7 @@ function showWorkspace(show) {
 function markEdited() {
   if (!state.currentId) return;
   state.editSeq += 1;
+  lastEditAt = Date.now();
   setStatus('编辑中…', 'dirty');
   updateWordCount();
   schedulePreview();
@@ -2886,6 +3029,73 @@ function closeCalPopup() {
   if (calPopupEl) { calPopupEl.remove(); calPopupEl = null; }
 }
 
+/* ---- 高亮块颜色 / 图标切换浮层 ---- */
+let calloutPopupEl = null;
+let calloutPopupOff = null;
+
+function closeCalloutPopup() {
+  if (calloutPopupOff) { calloutPopupOff(); calloutPopupOff = null; }
+  if (calloutPopupEl) { calloutPopupEl.remove(); calloutPopupEl = null; }
+}
+
+/** 把开块行 `::: <type> 标题` 的类型换成 newType，保留标题与正文 */
+function applyCalloutType(lineNo, newType) {
+  const lines = el.editor.value.split('\n');
+  if (lineNo < 0 || lineNo >= lines.length) return;
+  const m = lines[lineNo].match(/^(:::\s*)(\w+)([^\S\n]+.*)?$/);
+  if (!m) return;
+  lines[lineNo] = m[1] + newType + (m[3] || '');
+  applyText(lines.join('\n'));
+}
+
+function openCalloutTypePicker(btn) {
+  closeCalloutPopup();
+  const lineNo = Number(btn.dataset.line);
+  const cur = btn.dataset.type;
+  if (!Number.isInteger(lineNo)) return;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'callout-pop';
+  wrap.innerHTML = `<div class="callout-pop-title">切换颜色 / 图标</div>`
+    + `<div class="callout-pop-list">`
+    + Object.entries(CALLOUT_META).map(([t, m]) =>
+        `<button type="button" class="callout-opt ct-${t}${t === cur ? ' active' : ''}" data-type="${t}">`
+        + `<span class="co-opt-icon">${m.icon}</span><span>${m.label}</span></button>`).join('')
+    + `</div>`;
+
+  document.body.appendChild(wrap);
+  calloutPopupEl = wrap;
+
+  const r = btn.getBoundingClientRect();
+  const w = wrap.offsetWidth || 190;
+  const h = wrap.offsetHeight || 200;
+  let left = r.left;
+  let top = r.bottom + 6;
+  if (left + w > window.innerWidth - 12) left = Math.max(12, window.innerWidth - w - 12);
+  if (top + h > window.innerHeight - 12) top = Math.max(12, r.top - h - 6);
+  wrap.style.left = `${left}px`;
+  wrap.style.top = `${top}px`;
+
+  wrap.querySelectorAll('.callout-opt').forEach((opt) => {
+    opt.addEventListener('click', () => {
+      applyCalloutType(lineNo, opt.dataset.type);
+      closeCalloutPopup();
+    });
+  });
+
+  const outside = (e) => { if (!wrap.contains(e.target) && e.target !== btn) closeCalloutPopup(); };
+  const onKey = (e) => { if (e.key === 'Escape') closeCalloutPopup(); };
+  const timer = setTimeout(() => {
+    document.addEventListener('mousedown', outside, true);
+    document.addEventListener('keydown', onKey, true);
+  }, 0);
+  calloutPopupOff = () => {
+    clearTimeout(timer);
+    document.removeEventListener('mousedown', outside, true);
+    document.removeEventListener('keydown', onKey, true);
+  };
+}
+
 function openEventForm(opts) {
   closeCalPopup();
   const ev = opts.ev || null;
@@ -3040,6 +3250,21 @@ el.preview.addEventListener('click', (event) => {
     return;
   }
 
+  const htmlToggle = event.target.closest('.html-toggle');
+  if (htmlToggle) {
+    const block = htmlToggle.closest('.html-block, .html-table-block');
+    const frame = block.querySelector('.html-frame');
+    const tableFrame = block.querySelector('.html-table-frame');
+    const src = block.querySelector('.html-src');
+    const showingSrc = src ? !src.hidden : false;
+    if (src) src.hidden = showingSrc;
+    if (frame) frame.hidden = !showingSrc;
+    if (tableFrame) tableFrame.hidden = !showingSrc;
+    htmlToggle.textContent = showingSrc ? '源码' : '预览';
+    if (!showingSrc && frame) fitHtmlFrame(frame);
+    return;
+  }
+
   const copyBtn = event.target.closest('.copy-btn');
   if (copyBtn) {
     const block = copyBtn.closest('.code-block');
@@ -3052,16 +3277,38 @@ el.preview.addEventListener('click', (event) => {
     return;
   }
 
+  const typeBtn = event.target.closest('.callout-type-btn');
+  if (typeBtn && el.preview.contains(typeBtn)) {
+    event.preventDefault();
+    event.stopPropagation();
+    openCalloutTypePicker(typeBtn);
+    return;
+  }
+
   if (handleCalendarClick(event)) return;
   if (handleBlockEdit(event)) return;
 });
 
 /* ---- 预览里就地编辑（点哪块改哪块） ---- */
 let blockEditState = null;
+let cellEditState = null;
+let inlineEditState = null;
 let suppressPreviewClick = false;
 
 /* 编辑态下按到编辑框外面：提交当前块；若按的是另一块，直接接着编辑那一块（一次点击搞定） */
 document.addEventListener('pointerdown', (event) => {
+  // 表格格内编辑：点到输入框外面先提交本格
+  if (cellEditState && !cellEditState.cell.contains(event.target)) {
+    suppressPreviewClick = true;
+    setTimeout(() => { suppressPreviewClick = false; }, 150);
+    closeCellEdit(true);
+  }
+  // 内容块片段就地编辑：点到输入框外面先提交本片段
+  if (inlineEditState && !inlineEditState.el.contains(event.target)) {
+    suppressPreviewClick = true;
+    setTimeout(() => { suppressPreviewClick = false; }, 150);
+    closeInlineEdit(true);
+  }
   if (!blockEditState) return;
   if (blockEditState.holder.contains(event.target)) return;
 
@@ -3131,9 +3378,278 @@ function startBlockEdit(block) {
   return true;
 }
 
+/* ---- 表格单元格所见即所得就地编辑（只改文字，不动行列结构） ---- */
+
+function joinTableRow(cells) {
+  return '| ' + cells.join(' | ') + ' |';
+}
+
+function closeCellEdit(save) {
+  const st = cellEditState;
+  if (!st) return;
+  cellEditState = null;
+
+  if (!save) {
+    st.cell.innerHTML = st.originalHtml;
+    renderPreview();
+    return;
+  }
+
+  const lines = el.editor.value.split('\n');
+  if (st.lineNo < 0 || st.lineNo >= lines.length) { renderPreview(); return; }
+  const cells = splitRow(lines[st.lineNo]);
+  const raw = st.input.value.replace(/\r?\n/g, ' ').trim();
+  if ((cells[st.col] || '') === raw) {
+    // 值未变：只需把当前格还原成原样，不整表重绘，避免 detach 正要切入的下一格
+    st.cell.innerHTML = st.originalHtml;
+    return;
+  }
+  cells[st.col] = raw.replace(/\|/g, '\\|');
+  lines[st.lineNo] = joinTableRow(cells);
+  applyText(lines.join('\n'));
+}
+
+function startCellEdit(cell) {
+  if (blockEditState) closeBlockEdit(true);
+  // 防重入：正在编辑同一格则只聚焦，避免双击第二下重建输入框把文本清空；换格则先提交前一格
+  if (cellEditState) {
+    if (cellEditState.cell === cell) { cellEditState.input.focus(); return true; }
+    closeCellEdit(true);
+  }
+  const block = cell.closest('.table-wrap');
+  const start = Number(block.dataset.mdStart);
+  const row = Number(cell.dataset.cellR);
+  const col = Number(cell.dataset.cellC);
+  if (!Number.isInteger(start) || !Number.isInteger(col)) return false;
+
+  const lines = el.editor.value.split('\n');
+  // 行映射：表头 row=0 → start；分隔行 start+1；数据行 row>=1 → start+1+row
+  const lineNo = row === 0 ? start : start + 1 + row;
+  if (lineNo < 0 || lineNo >= lines.length) return false;
+
+  const originalHtml = cell.innerHTML;
+  const originalText = cell.innerText.replace(/\s+/g, ' ').trim();
+
+  const input = document.createElement('input');
+  input.className = 'cell-editor';
+  input.spellcheck = false;
+  input.value = originalText;
+  cell.innerHTML = '';
+  cell.appendChild(input);
+
+  cellEditState = { lineNo, col, cell, input, originalHtml, originalText };
+
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); closeCellEdit(false); }
+    else if (e.key === 'Enter') { e.preventDefault(); closeCellEdit(true); }
+    else if (e.key === 'Tab') { e.preventDefault(); closeCellEdit(true); }
+  });
+  input.addEventListener('blur', () => { /* 收尾由 document pointerdown 统一处理 */ });
+  return true;
+}
+
+/* ---- 内容块片段就地编辑：标题 / 待办 / 链接卡 / 时间线条目 / 徽章 / 进度条 ---- */
+
+/** 把行内第 idx 个匹配片段交给 replacer 替换，返回新行；未命中返回原行 */
+function replaceNthInline(line, re, idx, replacer) {
+  let k = 0; let last = 0; let out = ''; let hit = false;
+  for (const m of line.matchAll(re)) {
+    if (k === idx) { out += line.slice(last, m.index) + replacer(m); last = m.index + m[0].length; hit = true; }
+    k += 1;
+  }
+  if (!hit) return line;
+  out += line.slice(last);
+  return out;
+}
+
+/** 解析 `::: type arg` 的 arg 部分 */
+function containerArg(line) {
+  const m = line.match(/^:::\s*\w+(?:\s+(.*))?\s*$/);
+  return m ? (m[1] || '') : '';
+}
+
+/** 计算某片段当前在源码里的原始文本（作为输入框初始值，避免丢掉 Markdown 符号） */
+function inlineOriginalText(kind, line, idx) {
+  if (kind === 'callout-title' || kind === 'fold-title') return containerArg(line).trim();
+  if (kind === 'link-title' || kind === 'link-url') {
+    const rest = containerArg(line);
+    const m = rest.match(/(https?:\/\/\S+)\s*$/i);
+    if (m) {
+      const url = m[1];
+      const title = rest.slice(0, m.index).replace(/[|\s]+$/, '').trim() || url;
+      return kind === 'link-url' ? url : title;
+    }
+    return rest.trim();
+  }
+  if (kind === 'todo') {
+    const m = line.match(/^\s*[-*+]\s*\[[ xX]\]\s*(.*)$/);
+    return m ? m[1].trim() : line.trim();
+  }
+  if (kind === 'tl-when' || kind === 'tl-title' || kind === 'tl-desc') {
+    const m = line.match(/^\s*[-*+]\s+(.*)$/);
+    const parts = (m ? m[1] : line).split('|').map((p) => p.trim());
+    if (kind === 'tl-when') return parts.length > 1 ? parts[0] : '';
+    if (kind === 'tl-title') return parts.length > 1 ? parts[1] : parts[0];
+    return parts.slice(2).join(' | ');
+  }
+  if (kind === 'badge') {
+    const re = /\[!([^\]\n:]*?)(?::([A-Za-z]+))?\]/g;
+    const m = Array.from(line.matchAll(re))[idx];
+    return m ? (m[1] || '').trim() : '';
+  }
+  if (kind === 'prog') {
+    const re = /\{\{(\d{1,3})%(?:\|([^}]*))?\}\}/g;
+    const m = Array.from(line.matchAll(re))[idx];
+    if (!m) return '';
+    return m[2] ? `${m[1]}%|${m[2].trim()}` : `${m[1]}%`;
+  }
+  return line.trim();
+}
+
+/** 按片段类型把新值写回源码行，返回新行；值非法或无变化时返回 null */
+function rebuildInlineLine(kind, line, idx, next) {
+  const raw = next.replace(/\r?\n/g, ' ').trim();
+
+  if (kind === 'callout-title' || kind === 'fold-title') {
+    const m = line.match(/^(:::\s*\w+)([^\S\n]+.*)?$/);
+    if (!m) return null;
+    const rebuilt = m[1] + (raw ? ' ' + raw : '');
+    return rebuilt === line ? null : rebuilt;
+  }
+
+  if (kind === 'link-title' || kind === 'link-url') {
+    const rest = containerArg(line);
+    const m = rest.match(/(https?:\/\/\S+)\s*$/i);
+    let url = m ? m[1] : '';
+    let title = m ? rest.slice(0, m.index).replace(/[|\s]+$/, '').trim() : rest.trim();
+    if (kind === 'link-url') { if (!/^https?:\/\/\S+$/i.test(raw)) return null; url = raw; }
+    else { title = raw; }
+    const rebuilt = '::: link ' + (title && url ? `${title} ${url}` : (url || title));
+    return rebuilt === line ? null : rebuilt;
+  }
+
+  if (kind === 'todo') {
+    const m = line.match(/^(\s*[-*+]\s*\[[ xX]\]\s*)(.*)$/);
+    if (!m) return null;
+    const rebuilt = m[1] + raw;
+    return rebuilt === line ? null : rebuilt;
+  }
+
+  if (kind === 'tl-when' || kind === 'tl-title' || kind === 'tl-desc') {
+    const lm = line.match(/^(\s*[-*+]\s+)(.*)$/);
+    if (!lm) return null;
+    const parts = lm[2].split('|').map((p) => p.trim());
+    if (kind === 'tl-when') { if (parts.length < 2) return null; parts[0] = raw; }
+    else if (kind === 'tl-title') { if (parts.length > 1) parts[1] = raw; else parts[0] = raw; }
+    else { if (parts.length >= 3) parts[2] = raw; else parts.push(raw); }
+    const rebuilt = lm[1] + parts.join(' | ');
+    return rebuilt === line ? null : rebuilt;
+  }
+
+  if (kind === 'badge') {
+    const re = /\[!([^\]\n:]*?)(?::([A-Za-z]+))?\]/g;
+    const rebuilt = replaceNthInline(line, re, idx, (mm) => {
+      const color = mm[2] ? `:${mm[2]}` : '';
+      return `[!${raw}${color}]`;
+    });
+    return rebuilt === line ? null : rebuilt;
+  }
+
+  if (kind === 'prog') {
+    const pm = raw.match(/^(\d{1,3})\s*%(?:\|(.*))?$/);
+    if (!pm) return null;
+    const v = Math.max(0, Math.min(100, Number(pm[1])));
+    const label = (pm[2] || '').trim();
+    const frag = `{{${v}%${label ? '|' + label : ''}}}`;
+    const re = /\{\{\d{1,3}%(?:\|[^}]*)?\}\}/g;
+    const rebuilt = replaceNthInline(line, re, idx, () => frag);
+    return rebuilt === line ? null : rebuilt;
+  }
+
+  return null;
+}
+
+function closeInlineEdit(save) {
+  const st = inlineEditState;
+  if (!st) return;
+  inlineEditState = null;
+
+  if (!save) {
+    st.el.innerHTML = st.originalHtml;
+    renderPreview();
+    return;
+  }
+
+  const lines = el.editor.value.split('\n');
+  if (st.lineNo < 0 || st.lineNo >= lines.length) { renderPreview(); return; }
+  const rebuilt = rebuildInlineLine(st.kind, lines[st.lineNo], st.idx, st.input.value);
+  if (rebuilt == null) {
+    // 无变化或非法输入：还原当前片段，不整页重绘，避免 detach 正要切入的下一片段
+    st.el.innerHTML = st.originalHtml;
+    return;
+  }
+  lines[st.lineNo] = rebuilt;
+  applyText(lines.join('\n'));
+}
+
+function startInlineEdit(host) {
+  if (blockEditState) closeBlockEdit(true);
+  if (cellEditState) closeCellEdit(true);
+  // 防重入：正在编辑同一片段则只聚焦，避免双击第二下重建输入框清空文本
+  if (inlineEditState) {
+    if (inlineEditState.el === host) { inlineEditState.input.focus(); return true; }
+    closeInlineEdit(true);
+  }
+  const kind = host.dataset.edit;
+  const lineNo = Number(host.dataset.editLine);
+  const idx = Number(host.dataset.editIdx) || 0;
+  if (!kind || !Number.isInteger(lineNo)) return false;
+
+  const lines = el.editor.value.split('\n');
+  if (lineNo < 0 || lineNo >= lines.length) return false;
+  const originalText = inlineOriginalText(kind, lines[lineNo], idx);
+
+  const originalHtml = host.innerHTML;
+  const input = document.createElement('input');
+  input.className = 'cell-editor inline-editor';
+  input.spellcheck = false;
+  input.value = originalText;
+  host.innerHTML = '';
+  host.appendChild(input);
+
+  inlineEditState = { kind, lineNo, idx, el: host, input, originalHtml, originalText };
+
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); closeInlineEdit(false); }
+    else if (e.key === 'Enter') { e.preventDefault(); closeInlineEdit(true); }
+  });
+  input.addEventListener('blur', () => { /* 收尾由 document pointerdown 统一处理 */ });
+  return true;
+}
+
 function handleBlockEdit(event) {
   if (event.target.closest('.block-edit')) return false;
-  if (event.target.closest('.wiki-link, .copy-btn, .task-check, .cal-nav, .cal-event, .cal-cell, .cal-zoom-btn, .cal-popup')) return false;
+  if (event.target.closest('.wiki-link, .copy-btn, .task-check, .cal-nav, .cal-event, .cal-cell, .cal-zoom-btn, .cal-popup, .fold summary, .callout-type-btn, .callout-pop')) return false;
+
+  // 普通管道表格：点单元格直接进格内编辑（带坐标标记的才是管道表，html-table 合并表不命中）
+  const cell = event.target.closest('td[data-cell-c], th[data-cell-c]');
+  if (cell && el.preview.contains(cell)) {
+    if (startCellEdit(cell)) event.preventDefault();
+    return true;
+  }
+
+  // 内容块片段：标题 / 待办文字 / 链接卡 / 时间线 / 徽章 / 进度条，点本体就地改
+  const frag = event.target.closest('[data-edit]');
+  if (frag && el.preview.contains(frag)) {
+    event.preventDefault();
+    event.stopPropagation();
+    return startInlineEdit(frag);
+  }
+
   const block = event.target.closest('[data-md-start]');
   if (!block || !el.preview.contains(block)) return false;
 
@@ -3305,6 +3821,11 @@ function htmlToMarkdown(html) {
   const kids = (node) => Array.from(node.childNodes).forEach(walk);
 
   const tableToMd = (node) => {
+    // 含合并单元格（rowspan / colspan）：Markdown 管道表表达不了，保留原始 HTML，
+    // 用专用围栏交给预览侧白名单清洗后直接渲染；渲染前不做转义
+    if (node.querySelector('[rowspan],[colspan]')) {
+      return '```html-table\n' + node.outerHTML.trim() + '\n```';
+    }
     const rows = Array.from(node.querySelectorAll('tr')).map((tr) => Array.from(tr.querySelectorAll('th,td'))
       .map((td) => td.textContent.replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|')));
     if (!rows.length) return '';
@@ -4002,6 +4523,7 @@ function applyMode(mode) {
 /* ---------- 分屏滚动联动：编辑 / 预览按滚动比例双向跟随 ---------- */
 
 let scrollSyncUntil = 0;
+let lastEditAt = 0;   // 最近一次正文输入时间；打字后的一小段窗口内，预览滚动不反向拽编辑器
 
 function scrollRatioOf(node) {
   const max = node.scrollHeight - node.clientHeight;
@@ -4020,16 +4542,18 @@ function bindSplitScrollSync() {
   const previewNode = el.previewPane;
   if (!editNode || !previewNode) return;
 
-  const link = (source, target) => {
+  const link = (source, target, reverse) => {
     source.addEventListener('scroll', () => {
       if (state.mode !== 'split') return;
       if (Date.now() < scrollSyncUntil) return;
+      // 反向（预览 → 编辑器）：刚打完字的窗口内跳过，避免预览重排回写编辑器把光标视野拽抖
+      if (reverse && target === editNode && Date.now() - lastEditAt < 300) return;
       scrollSyncUntil = Date.now() + 60;
       applyScrollRatio(target, scrollRatioOf(source));
     });
   };
-  link(editNode, previewNode);
-  link(previewNode, editNode);
+  link(editNode, previewNode, false);
+  link(previewNode, editNode, true);
 }
 
 async function init() {

@@ -89,6 +89,7 @@ NoteBook/
 | 插入工具条 | 表格 / 待办 / 高亮 / 折叠 / 日历 / 流程图 / 图片，一键插入模板 |
 | 日历日程 | 点日期弹出卡片新建，点日程条编辑、删除，五色标签，写回纯文本；格子里直接显示当天日程，点 ⤢ 可放大到满屏 |
 | 流程图 | ` ```mermaid ` 代码块本地渲染成图，离线可用，可复制源码 |
+| HTML 预览 | ` ```html ` 代码块在独立沙箱 iframe 里直接渲染成可见界面，样式不串主界面、脚本默认禁用；块头「源码 / 预览」可来回切换，可复制源码 |
 | 代码高亮 | 代码块按语言上色（本地 highlight.js 11.11，离线），配色跟随深浅主题；写 ` ```cpp ` / ` ```python ` 这类语言名即可 |
 | 主题 | 左下角 `◐` 循环切换深色 / 浅色 / 暖纸三套（暖纸为米黄纸张底 + 深棕字，长文阅读更柔和） |
 | 粘贴网页内容 | 从公众号 / 语雀 / 网页复制的富文本自动转成纯 Markdown，不会满屏 `<font>` 标签；按住 Shift 粘贴可保留原样 |
@@ -194,6 +195,8 @@ notes/
 | 表格 | 标准 Markdown | 已支持 |
 ```
 
+从语雀 / 网页复制带**合并单元格**（跨行 `rowspan`、跨列 `colspan`）的表格粘贴进来时，普通 Markdown 管道表表达不了合并，会自动保留为一个 ` ```html-table ` 表格块，在预览里直接渲染出合并效果；表格内容经过白名单清洗（只留表格结构与对齐属性，剥离脚本、事件属性和危险链接），块头同样可切「源码 / 预览」、可复制源码。不带合并的普通表格仍转成标准 Markdown 管道表。
+
 `| --- |` 左对齐、`| :---: |` 居中、`| ---: |` 右对齐。
 
 ### 高亮块
@@ -239,7 +242,7 @@ notes/
 
 ### 从网页 / 公众号复制的内容
 
-预览只渲染 Markdown，正文里的 HTML 标签会被**原样转义显示**（`<font style="...">` 会变成一堆源码），这是为了安全——笔记里写 `<script>` 不会被执行。
+预览只渲染 Markdown，正文里行内 / 段落中的 HTML 标签会被**原样转义显示**（`<font style="...">` 会变成一堆源码），这是为了安全——笔记里写 `<script>` 不会被执行。唯一例外是 ```html 围栏代码块：它在独立沙箱 iframe 里直接渲染成界面，但 iframe 同样不带 `allow-scripts`，块内脚本与内联事件处理器仍被禁用。
 
 两种情况：
 
@@ -279,6 +282,7 @@ int main() { std::cout << "hi"; }
 - 配色用 CSS 变量（`--code-kw` / `--code-str` / `--code-fn` …），在 `:root`、`[data-theme="light"]`、`[data-theme="paper"]` 各一套，所以切主题时自动跟着变，不用换样式表
 - 内置语言：C、C++、C#、Python、JavaScript、TypeScript、Go、Rust、Java、Kotlin、Swift、Ruby、Perl、PHP、Lua、Shell/Bash、PowerShell、JSON、YAML、TOML、INI、SQL、XML/HTML、CSS、Diff、GraphQL、CMake、Dockerfile、Makefile、Objective-C 等（highlight.js common 包 39 种 + 上面补的 3 种）
 - 别名：`c++`、`py`、`sh`、`yml`、`ps1` 这些写法都认；`cuda` / `cu` / `cuh` 自动按 C++ 上色（highlight.js 没有独立的 CUDA 语法，CUDA 的 kernel 代码本来就是 C++）
+- 例外：` ```html ` / ` ```htm ` 不走高亮，而是在沙箱 iframe 里直接渲染成界面（见上一条「HTML 预览」）；块头按钮切回「源码」可查看 / 复制原始标记
 - 导出的 HTML 里也带高亮（内嵌浅色配色），脱离软件单独打开照样有颜色
 
 ### 待办清单
