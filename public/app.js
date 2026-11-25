@@ -770,7 +770,17 @@ function parseBlocks(lines, knownDates) {
     }
 
     // ---- 空行 ----
-    if (/^\s*$/.test(text)) { closeList(); i += 1; continue; }
+    if (/^\s*$/.test(text)) {
+      // 松散列表：项与项之间允许空行，向后看若仍是列表项就保留当前列表，
+      // 否则每个项会各自开一个 <ol>/<ul>，有序编号全部从 1 重新开始。
+      if (listType) {
+        let k = i + 1;
+        while (k < lines.length && /^\s*$/.test(lines[k].text)) k += 1;
+        const nextIsItem = k < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[k].text);
+        if (nextIsItem) { i += 1; continue; }
+      }
+      closeList(); i += 1; continue;
+    }
 
     // ---- 块公式 $$ ... $$ ----
     if (/^\s*\$\$/.test(text)) {
@@ -3812,6 +3822,7 @@ function htmlToMarkdown(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const chunks = [];
   let buf = '';
+  const olStack = [];   // 每个 <ol> 一个递增计数器，用于生成 1. 2. 3. 序号
 
   const flush = () => {
     const t = buf.replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').trim();
@@ -3864,7 +3875,12 @@ function htmlToMarkdown(html) {
     }
     if (tag === 'li') {
       flush();
-      buf += node.closest && node.closest('ol') ? '1. ' : '- ';
+      if (olStack.length) {
+        olStack[olStack.length - 1] += 1;
+        buf += `${olStack[olStack.length - 1]}. `;
+      } else {
+        buf += '- ';
+      }
       kids(node);
       flush();
       return;
@@ -3877,7 +3893,13 @@ function htmlToMarkdown(html) {
       return;
     }
     if (tag === 'table') { flush(); const md = tableToMd(node); if (md) chunks.push(md); return; }
-    if (['p', 'div', 'section', 'article', 'blockquote', 'tr', 'ul', 'ol', 'dd', 'dt', 'header', 'footer', 'figure'].includes(tag)) {
+    if (tag === 'ol') {
+      flush(); olStack.push(0); kids(node); olStack.pop(); flush(); return;
+    }
+    if (tag === 'ul') {
+      flush(); kids(node); flush(); return;
+    }
+    if (['p', 'div', 'section', 'article', 'blockquote', 'tr', 'dd', 'dt', 'header', 'footer', 'figure'].includes(tag)) {
       flush();
       kids(node);
       flush();
@@ -3889,6 +3911,30 @@ function htmlToMarkdown(html) {
   kids(doc.body);
   flush();
   return chunks.join('\n\n');
+}
+
+/** 把一段 Markdown 里连续的有序列表序号重写为递增 1. 2. 3.（项间允许空行）；代码块围栏内不动 */
+function normalizeOrderedLists(md) {
+  const lines = String(md == null ? '' : md).split('\n');
+  const itemRe = /^(\s*)(\d+)([.)])(\s+)(.*)$/;
+  const ulRe = /^(\s*)[-*+]\s+/;
+  let count = 0;
+  let inFence = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const t = lines[i];
+    if (/^\s*```/.test(t)) { inFence = !inFence; count = 0; continue; }
+    if (inFence) continue;
+    const om = t.match(itemRe);
+    if (om) {
+      count += 1;
+      lines[i] = `${om[1]}${count}${om[3]}${om[4]}${om[5]}`;
+      continue;
+    }
+    if (/^\s*$/.test(t)) continue;   // 松散列表：空行不重置计数
+    if (ulRe.test(t)) { count = 0; continue; }
+    count = 0;                        // 标题/表格/段落/容器等其他块中断有序列表
+  }
+  return lines.join('\n');
 }
 
 /** 清理当前笔记里的 HTML 标签 */
@@ -4149,14 +4195,24 @@ el.editor.addEventListener('paste', async (event) => {
   // 从网页 / 公众号 / 语雀复制来的富文本：转成纯 Markdown 再插入，避免满屏 <font> 标签
   if (event.shiftKey || !cd || typeof cd.getData !== 'function') return;
   const html = cd.getData('text/html');
-  if (!html || !/<(p|div|span|font|br|table|li|h[1-6]|strong|b|em|i|a)\b/i.test(html)) return;
-  const md = htmlToMarkdown(html);
+  let md = '';
+  let fromHtml = false;
+  if (html && /<(p|div|span|font|br|table|li|h[1-6]|strong|b|em|i|a)\b/i.test(html)) {
+    md = htmlToMarkdown(html);
+    fromHtml = true;
+  } else {
+    const plain = cd.getData('text/plain') || '';
+    // 纯文本里若带全 1 的有序列表，规范化序号；不含列表项则放行默认粘贴
+    if (!/\d+[.)]\s+\S/.test(plain)) return;
+    md = plain;
+  }
+  md = normalizeOrderedLists(md);
   if (!md.trim()) return;
   event.preventDefault();
   const start = el.editor.selectionStart;
   el.editor.setRangeText(md, start, el.editor.selectionEnd, 'end');
   markEdited();
-  toast('已把网页内容转成纯文本（按住 Shift 再粘贴可保留原 HTML）');
+  if (fromHtml) toast('已把网页内容转成纯文本（按住 Shift 再粘贴可保留原 HTML）');
 });
 
 /* ================================================================
