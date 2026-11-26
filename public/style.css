@@ -171,6 +171,7 @@ input, textarea { font-family: inherit; color: inherit; }
   flex-direction: column;
   background: var(--bg-side);
   border-right: 1px solid var(--border);
+  overflow: hidden;
 }
 
 /* ---------- 可拖动分隔条 ---------- */
@@ -1700,6 +1701,37 @@ details.fold[open] summary::before { transform: rotate(90deg); }
   transition: border-color .12s, color .12s;
 }
 .restore-btn:hover { border-color: var(--accent); color: var(--accent); }
+.restore-btn:disabled { opacity: .45; cursor: not-allowed; }
+.restore-btn:disabled:hover { border-color: var(--border); color: var(--text-dim); }
+
+/* ---------- 附件清理 ---------- */
+.asset-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px 10px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
+}
+.asset-bar span {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  transition: background .12s;
+}
+.asset-row:hover { background: var(--bg-hover); }
+.asset-check { flex: 0 0 auto; }
 
 /* ---------- 导出菜单 ---------- */
 .export-wrap { position: relative; }
@@ -2292,6 +2324,10 @@ details.fold[open] summary::before { transform: rotate(90deg); }
 }
 .prog i { display: block; height: 100%; border-radius: var(--r-sm); background: var(--accent); }
 .prog-label { font-size: 11.5px; color: var(--text-faint); }
+
+/* ---------- 上标 / 下标 ---------- */
+.markdown-body sup { font-size: .72em; vertical-align: super; }
+.markdown-body sub { font-size: .72em; vertical-align: sub; }
 
 /* ---------- 脚注 ---------- */
 .markdown-body .fn-ref {
@@ -2903,9 +2939,11 @@ button { white-space: nowrap; }
 .insert-btn { flex: 0 0 auto; }
 .mode-switch button { flex: 0 0 auto; }
 
-/* 侧栏底部、状态栏：不换行、不竖排 */
-.sidebar-foot { white-space: nowrap; }
+/* 侧栏底部、状态栏：文字不换行；按钮组在侧栏变窄时允许换行收缩，不溢出到主区 */
+.sidebar-foot { white-space: nowrap; min-width: 0; overflow: hidden; flex-wrap: wrap; row-gap: 6px; }
 .sidebar-foot > * { flex: 0 0 auto; }
+.note-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.foot-actions { flex: 1 1 auto; min-width: 0; justify-content: flex-end; flex-wrap: wrap; row-gap: 4px; }
 .statusbar { min-width: 0; white-space: nowrap; }
 .status-text {
   min-width: 0;
@@ -2913,6 +2951,11 @@ button { white-space: nowrap; }
   text-overflow: ellipsis;
 }
 .status-right { flex: 0 0 auto; }
+
+/* 侧栏收窄：隐藏篇数文字、按钮缩一排，避免底部图标堆成多行 */
+body.sidebar-narrow .note-count { display: none; }
+body.sidebar-narrow .foot-actions { gap: 1px; }
+body.sidebar-narrow .foot-actions .icon-btn { width: 22px; height: 22px; }
 
 @media (max-width: 1240px) {
   .toolbar { gap: 8px; padding: 0 10px; }

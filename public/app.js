@@ -60,6 +60,7 @@ const el = {
   btnOutline: document.getElementById('btn-outline'),
   btnBacklink: document.getElementById('btn-backlink'),
   btnTrash: document.getElementById('btn-trash'),
+  btnAssets: document.getElementById('btn-assets'),
   btnExport: document.getElementById('btn-export'),
   exportMenu: document.getElementById('export-menu'),
   drawer: document.getElementById('drawer'),
@@ -98,6 +99,7 @@ const el = {
   // 侧栏树
   newMenu: document.getElementById('new-menu'),
   folderMenu: document.getElementById('folder-menu'),
+  noteMenu: document.getElementById('note-menu'),
   askMask: document.getElementById('ask'),
   askTitle: document.getElementById('ask-title'),
   askInput: document.getElementById('ask-input'),
@@ -165,13 +167,22 @@ const state = {
  *  通用工具
  * ================================================================ */
 
-async function api(pathname, options = {}) {
-  const resp = await fetch(pathname, options);
-  const text = await resp.text();
-  let data = null;
-  try { text && (data = JSON.parse(text)); } catch { /* 非 JSON */ }
-  if (!resp.ok) throw new Error((data && data.error) || `请求失败 ${resp.status}`);
-  return data;
+async function api(pathname, options = {}, timeoutMs = 15000) {
+  const ctrl = new AbortController();
+  const timer = timeoutMs > 0 ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    const resp = await fetch(pathname, { ...options, signal: ctrl.signal });
+    const text = await resp.text();
+    let data = null;
+    try { text && (data = JSON.parse(text)); } catch { /* 非 JSON */ }
+    if (!resp.ok) throw new Error((data && data.error) || `请求失败 ${resp.status}`);
+    return data;
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw new Error('请求超时，请重试');
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 const jsonPost = (payload) => ({
@@ -355,6 +366,8 @@ function inlineMd(raw, lineNo) {
   s = s.replace(/==([^=\n]+)==/g, '<mark>$1</mark>');
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+  s = s.replace(/\^([^\^\s\n]+)\^/g, '<sup>$1</sup>');
+  s = s.replace(/~([^~\s\n]+)~/g, '<sub>$1</sub>');
   s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
   s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => slots[Number(i)] || '');
   return s;
@@ -1263,6 +1276,12 @@ function noteRow(note, depth) {
 
   row.addEventListener('click', () => openNote(note.id));
 
+  row.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    openNoteMenu(note.id, ev.clientX, ev.clientY);
+  });
+
   const np = noteParent(note.id);
   attachDragSource(row, { kind: 'note', id: note.id, parent: np });
   attachDropTarget(row, () => ({ kind: 'note', id: note.id, parent: np }));
@@ -1697,29 +1716,64 @@ async function createNamedNote(name) {
   }
 }
 
-async function deleteNote() {
-  if (!state.currentId) return;
-  const id = state.currentId;
+async function deleteNoteById(id) {
+  if (!id) return;
 	if (!window.confirm(`确定删除《${id}》吗？\n\n笔记会被移动到 notes\\.trash 目录，可以手动找回。`)) return;
 
   clearTimeout(state.saveTimer);
   try {
     await api(`/api/note?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-    localStorage.removeItem(LS.last);
-    state.currentId = null;
-    state.editSeq = 0;
-    state.savedSeq = 0;
+    const isCurrent = id === state.currentId;
+    if (isCurrent) {
+      localStorage.removeItem(LS.last);
+      state.currentId = null;
+      state.editSeq = 0;
+      state.savedSeq = 0;
+    }
     await refreshNotes();
 
-    if (state.notes.length) {
-      await openNote(state.notes[0].id);
-    } else {
-      showWorkspace(false);
-      el.search.value = '';
+    if (isCurrent) {
+      if (state.notes.length) {
+        await openNote(state.notes[0].id);
+      } else {
+        showWorkspace(false);
+        el.search.value = '';
+      }
     }
     toast('已删除');
   } catch (err) {
     toast(`删除失败：${err.message}`, true);
+  }
+}
+
+async function deleteNote() {
+  await deleteNoteById(state.currentId);
+}
+
+async function renameNoteById(id) {
+  if (!id) return;
+  const parent = noteParent(id);
+  const base = noteBase(id);
+  const name = await askText({
+    title: '重命名笔记',
+    value: base,
+    hint: `当前路径：${id}`,
+    okText: '保存',
+  });
+  if (!name || name === base) return;
+  const newId = parent ? `${parent}/${name}` : name;
+  await flushSave();
+  try {
+    const res = await api('/api/note/rename', jsonPost({ id, name: newId }));
+    if (state.currentId === id) {
+      state.currentId = res.id;
+      localStorage.setItem(LS.last, res.id);
+      el.noteName.value = noteBase(res.id);
+    }
+    await refreshNotes();
+    toast(`已重命名为 ${res.id}`);
+  } catch (err) {
+    toast(`重命名失败：${err.message}`, true);
   }
 }
 
@@ -1898,6 +1952,32 @@ el.folderMenu.addEventListener('click', async (ev) => {
   else if (act === 'delete') await deleteFolderPath(path);
 });
 
+let noteMenuId = '';
+
+function openNoteMenu(id, x, y) {
+  noteMenuId = id;
+  el.noteMenu.hidden = false;
+  const w = 150;
+  const h = 74;
+  el.noteMenu.style.left = `${Math.max(6, Math.min(x, window.innerWidth - w - 8))}px`;
+  el.noteMenu.style.top = `${Math.max(6, Math.min(y, window.innerHeight - h - 8))}px`;
+}
+
+function closeNoteMenu() {
+  el.noteMenu.hidden = true;
+}
+
+el.noteMenu.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-note]');
+  if (!btn) return;
+  ev.stopPropagation();
+  const act = btn.dataset.note;
+  const id = noteMenuId;
+  closeNoteMenu();
+  if (act === 'rename') await renameNoteById(id);
+  else if (act === 'delete') await deleteNoteById(id);
+});
+
 /* ---------- 左上角 ＋ 菜单 ---------- */
 
 function closeNewMenu() {
@@ -1923,9 +2003,10 @@ el.newMenu.addEventListener('click', async (ev) => {
 document.addEventListener('click', () => {
   if (!el.newMenu.hidden) closeNewMenu();
   if (!el.folderMenu.hidden) closeFolderMenu();
+  if (!el.noteMenu.hidden) closeNoteMenu();
 });
 
-window.addEventListener('resize', () => { closeFolderMenu(); closeInsertMenu(); });
+window.addEventListener('resize', () => { closeFolderMenu(); closeNoteMenu(); closeInsertMenu(); });
 
 /* ================================================================
  *  保存（版本号 scheme：editSeq / savedSeq）
@@ -2192,6 +2273,7 @@ const SNIPPETS = {
   badge: ['', '状态：[!通过] / [!待验证:orange] / [!废弃:red]', ''].join('\n'),
   progress: ['', '标定进度 {{60%|内参}} 剩余 {{40%|外参}}', ''].join('\n'),
   footnote: ['', '这句话有出处。[^1]', '', '[^1]: 出处写在这里，导出时会留在文末。', ''].join('\n'),
+  quote: ['', '> 引用或摘录的内容，支持 **加粗** 等行内语法。', '> 引用的第二段。', ''].join('\n'),
   video: ['', '!video[演示视频](assets/demo.mp4)', ''].join('\n'),
   pdf: ['', '!pdf[技术方案](assets/plan.pdf)', ''].join('\n'),
   link: ['', '::: link 参考资料 https://example.com', ':::', ''].join('\n'),
@@ -2341,9 +2423,10 @@ function openDrawer(mode) {
   el.drawer.hidden = false;
   el.drawer.classList.toggle('wide', mode === 'activity');
   el.drawer.classList.toggle('history', mode === 'history' || mode === 'todo');
-  const titles = { trash: '回收站', activity: '写作热力图', history: '历史版本', todo: '全部待办', outline: '大纲', backlink: '反向链接' };
+  const titles = { trash: '回收站', activity: '写作热力图', history: '历史版本', todo: '全部待办', outline: '大纲', backlink: '反向链接', assets: '附件清理' };
   el.drawerTitle.textContent = titles[mode] || '大纲';
   if (mode === 'trash') renderTrash();
+  else if (mode === 'assets') renderAssets();
   else if (mode === 'activity') renderActivity();
   else if (mode === 'history') renderHistory();
   else if (mode === 'todo') renderTodos();
@@ -2371,6 +2454,12 @@ function heatLevel(day) {
 function fmtChars(n) {
   if (n >= 10000) return `${(n / 10000).toFixed(1)} 万`;
   return String(n);
+}
+
+function fmtBytes(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
 function heatDayLabel(d) {
@@ -2728,6 +2817,105 @@ async function renderTrash() {
     row.append(info, btn);
     el.drawerBody.appendChild(row);
   }
+}
+
+/* ================================================================
+ *  附件清理：未被任何现存 / 回收站笔记引用的孤儿文件
+ * ================================================================ */
+const ASSET_IMG_EXT = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
+
+async function renderAssets() {
+  el.drawerBody.innerHTML = '<div class="drawer-empty">读取中…</div>';
+  let data;
+  try {
+    data = await api('/api/assets/orphans');
+  } catch (err) {
+    el.drawerBody.innerHTML = `<div class="drawer-empty">读取失败：${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  el.drawerBody.textContent = '';
+  const items = data.items || [];
+
+  const bar = document.createElement('div');
+  bar.className = 'asset-bar';
+  const checkAll = document.createElement('input');
+  checkAll.type = 'checkbox';
+  const barLabel = document.createElement('span');
+  const delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.className = 'restore-btn';
+
+  function refreshBar() {
+    const boxes = [...el.drawerBody.querySelectorAll('.asset-check')];
+    const checked = boxes.filter((c) => c.checked);
+    barLabel.textContent = items.length
+      ? `${items.length} 个未引用 · 共 ${fmtBytes(data.totalBytes)}`
+      : '没有未被引用的附件';
+    delBtn.textContent = `删除选中（${checked.length}）`;
+    delBtn.disabled = !checked.length;
+    checkAll.checked = boxes.length > 0 && checked.length === boxes.length;
+  }
+
+  checkAll.addEventListener('change', () => {
+    el.drawerBody.querySelectorAll('.asset-check').forEach((c) => { c.checked = checkAll.checked; });
+    refreshBar();
+  });
+  delBtn.addEventListener('click', async () => {
+    const names = [...el.drawerBody.querySelectorAll('.asset-check:checked')].map((c) => c.value);
+    if (!names.length) return;
+    if (!window.confirm(`确定永久删除选中的 ${names.length} 个附件吗？\n这些文件未被任何笔记引用，删除后不进回收站、无法找回。`)) return;
+    delBtn.disabled = true;
+    try {
+      const res = await api('/api/assets/orphans/delete', jsonPost({ names }));
+      toast(`已删除 ${res.deleted} 个附件，释放 ${fmtBytes(res.freedBytes)}`);
+      renderAssets();
+    } catch (err) {
+      delBtn.disabled = false;
+      toast(`删除失败：${err.message}`, true);
+    }
+  });
+
+  bar.append(checkAll, barLabel, delBtn);
+  el.drawerBody.appendChild(bar);
+
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'drawer-empty';
+    empty.textContent = '附件都在被引用，没有孤儿文件。';
+    el.drawerBody.appendChild(empty);
+    refreshBar();
+    return;
+  }
+
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'asset-row';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'asset-check';
+    box.value = item.name;
+    box.addEventListener('change', refreshBar);
+
+    const info = document.createElement('div');
+    info.className = 'trash-info';
+    const name = document.createElement('div');
+    name.className = 'trash-name';
+    name.textContent = item.name;
+    const meta = document.createElement('div');
+    meta.className = 'trash-meta';
+    meta.textContent = `${fmtBytes(item.size)} · ${fmtTime(item.mtime)}`;
+    info.append(name, meta);
+
+    if (ASSET_IMG_EXT.test(item.name)) {
+      name.style.cursor = 'pointer';
+      name.title = '点击新窗口预览';
+      name.addEventListener('click', () => window.open(`/assets/${encodeURIComponent(item.name)}`, '_blank'));
+    }
+
+    row.append(box, info);
+    el.drawerBody.appendChild(row);
+  }
+  refreshBar();
 }
 
 /* ================================================================
@@ -3961,6 +4149,10 @@ function closeInsertMenu() { if (insertMenu) insertMenu.hidden = true; }
 /* 真正执行插入：工具栏按钮和「＋」菜单共用 */
 function runInsert(kind) {
   if (kind === 'image') { el.fileInput.click(); return; }
+  if (kind === 'bold') { wrapSelection('**', '**', '加粗文字'); return; }
+  if (kind === 'italic') { wrapSelection('*', '*', '斜体文字'); return; }
+  if (kind === 'code') { wrapSelection('`', '`', '代码'); return; }
+  if (kind === 'link') { insertLink(); return; }
   if (kind === 'mermaid') {
     const list = MERMAID_TEMPLATES;
     insertSnippet(list[mermaidSeq % list.length]);
@@ -4005,6 +4197,10 @@ if (el.insertGroup) {
 }
 
 if (insertMenu) {
+  // 阻止按钮夺走编辑器焦点，保证行内包裹时选区不丢
+  insertMenu.addEventListener('mousedown', (event) => {
+    if (event.target.closest('[data-insert]')) event.preventDefault();
+  });
   insertMenu.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-insert]');
     if (!btn) return;
@@ -4142,6 +4338,7 @@ function wrapSelection(before, after, placeholder) {
   const innerStart = s + before.length;
   const innerEnd = innerStart + sel.length;
   applyText(next, [innerStart, innerEnd]);
+  el.editor.focus();
 }
 
 function insertLink() {
@@ -4152,6 +4349,7 @@ function insertLink() {
   const next = `${value.slice(0, s)}[${text}](url)${value.slice(e)}`;
   const urlStart = s + text.length + 3;   // [ + text + ](
   applyText(next, [urlStart, urlStart + 3]);
+  el.editor.focus();
 }
 
 el.editor.addEventListener('keydown', (event) => {
@@ -4341,6 +4539,7 @@ el.btnDelete.addEventListener('click', deleteNote);
 el.btnOutline.addEventListener('click', () => openDrawer('outline'));
 el.btnBacklink.addEventListener('click', () => openDrawer('backlink'));
 el.btnTrash.addEventListener('click', () => openDrawer('trash'));
+if (el.btnAssets) el.btnAssets.addEventListener('click', () => openDrawer('assets'));
 el.btnActivity.addEventListener('click', () => openDrawer('activity'));
 el.drawerClose.addEventListener('click', closeDrawer);
 
@@ -4374,8 +4573,6 @@ el.btnTheme.addEventListener('click', () => {
 for (const btn of el.modeSwitch.querySelectorAll('button')) {
   btn.addEventListener('click', () => applyMode(btn.dataset.mode));
 }
-
-el.search.addEventListener('input', renderList);
 
 window.addEventListener('keydown', (event) => {
   const ctrl = event.ctrlKey || event.metaKey;
@@ -4444,6 +4641,7 @@ function applySidebarWidth(w) {
   const winW = window.innerWidth || 1280;
   const width = clampNum(Math.round(w), MIN_SIDEBAR, Math.min(MAX_SIDEBAR, Math.round(winW * 0.55)));
   document.documentElement.style.setProperty('--sidebar-w', `${width}px`);
+  document.body.classList.toggle('sidebar-narrow', width <= 210);
   return width;
 }
 

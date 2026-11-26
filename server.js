@@ -794,6 +794,96 @@ async function scanBacklinks(targetId) {
   return { target: targetId, count: items.length, items };
 }
 
+/* ---------- 孤儿附件：未被任何现存 / 回收站笔记引用的 assets 文件 ---------- */
+const ASSET_REF_RE = /(?:^|[/\s("'(`])assets\/([A-Za-z0-9._-]+)/g;
+
+function collectAssetRefs(content, used) {
+  ASSET_REF_RE.lastIndex = 0;
+  let m;
+  while ((m = ASSET_REF_RE.exec(content))) used.add(m[1]);
+}
+
+async function collectReferencedAssets(used) {
+  // 现存笔记（走缓存正文）
+  async function walkLive(dir, prefix) {
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'assets' || entry.name === '.history') continue;
+        await walkLive(full, prefix ? `${prefix}/${entry.name}` : entry.name);
+        continue;
+      }
+      if (!entry.name.toLowerCase().endsWith('.md')) continue;
+      const id = prefix ? `${prefix}/${entry.name.slice(0, -3)}` : entry.name.slice(0, -3);
+      let content;
+      try { content = (await getCachedNote(id, full)).content; } catch { continue; }
+      collectAssetRefs(content, used);
+    }
+  }
+  await walkLive(NOTES_DIR, '');
+
+  // 回收站里的笔记也算在用（恢复后仍需要这些附件），保守不误删
+  let trashEntries;
+  try { trashEntries = await fsp.readdir(TRASH_DIR, { withFileTypes: true }); } catch { trashEntries = []; }
+  for (const entry of trashEntries) {
+    if (entry.name.startsWith('.') || !entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;
+    try { collectAssetRefs(await fsp.readFile(path.join(TRASH_DIR, entry.name), 'utf8'), used); } catch { /* 忽略 */ }
+  }
+}
+
+async function scanOrphanAssets() {
+  const used = new Set();
+  await collectReferencedAssets(used);
+
+  const items = [];
+  let totalBytes = 0;
+  async function walkAssets(dir) {
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) { await walkAssets(full); continue; }
+      if (!entry.isFile()) continue;
+      if (used.has(entry.name)) continue;   // 当前附件平铺按 basename 去重
+      let stat;
+      try { stat = await fsp.stat(full); } catch { continue; }
+      items.push({ name: entry.name, size: stat.size, mtime: stat.mtimeMs });
+      totalBytes += stat.size;
+    }
+  }
+  await walkAssets(ASSETS_DIR);
+  items.sort((a, b) => b.size - a.size || a.name.localeCompare(b.name));
+  return { items, totalBytes, referenced: used.size };
+}
+
+async function deleteOrphanAssets(names) {
+  if (!Array.isArray(names)) throw Object.assign(new Error('参数不合法'), { status: 400 });
+  const safe = [];
+  for (const raw of names) {
+    const name = String(raw || '');
+    if (!/^[A-Za-z0-9._-]+$/.test(name) || name.includes('..')) {
+      throw Object.assign(new Error(`文件名不合法：${name}`), { status: 400 });
+    }
+    safe.push(name);
+  }
+  let freed = 0;
+  let deleted = 0;
+  for (const name of safe) {
+    const full = path.join(ASSETS_DIR, name);
+    if (!full.startsWith(ASSETS_DIR)) continue;
+    try {
+      const stat = await fsp.stat(full);
+      await fsp.rm(full, { force: true });
+      freed += stat.size;
+      deleted += 1;
+    } catch { /* 已被删除 / 不存在则跳过 */ }
+  }
+  return { deleted, freedBytes: freed };
+}
+
 async function toggleTodo(rawId, lineNo) {
   const id = normalizeId(rawId);
   if (!id) {
@@ -1467,6 +1557,26 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, await scanBacklinks(id));
     } catch (err) {
       return sendJson(res, 500, { error: err.message });
+    }
+  }
+
+  // 孤儿附件：未被任何现存 / 回收站笔记引用的 assets 文件
+  if (route === '/api/assets/orphans' && req.method === 'GET') {
+    try {
+      return sendJson(res, 200, await scanOrphanAssets());
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
+    }
+  }
+
+  if (route === '/api/assets/orphans/delete' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      const result = await deleteOrphanAssets(body.names);
+      log(`清理孤儿附件：删除 ${result.deleted} 个，释放 ${(result.freedBytes / 1024).toFixed(1)} KB`);
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, err.status || 500, { error: err.message });
     }
   }
 
