@@ -859,6 +859,26 @@ async function scanOrphanAssets() {
   return { items, totalBytes, referenced: used.size };
 }
 
+async function assetStats() {
+  let files = 0;
+  let bytes = 0;
+  async function walk(dir) {
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) { await walk(full); continue; }
+      if (!entry.isFile()) continue;
+      let stat;
+      try { stat = await fsp.stat(full); } catch { continue; }
+      files += 1;
+      bytes += stat.size;
+    }
+  }
+  await walk(ASSETS_DIR);
+  return { assetFiles: files, assetBytes: bytes };
+}
+
 async function deleteOrphanAssets(names) {
   if (!Array.isArray(names)) throw Object.assign(new Error('参数不合法'), { status: 400 });
   const safe = [];
@@ -1577,6 +1597,14 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, result);
     } catch (err) {
       return sendJson(res, err.status || 500, { error: err.message });
+    }
+  }
+
+  if (route === '/api/stats' && req.method === 'GET') {
+    try {
+      return sendJson(res, 200, await assetStats());
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
     }
   }
 

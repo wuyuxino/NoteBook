@@ -316,13 +316,20 @@ body.resizing * { cursor: col-resize !important; }
   padding: 9px 10px 10px;
   border-radius: var(--r-md);
   cursor: pointer;
-  transition: background .12s;
+  transition: background .12s, box-shadow .12s, border-color .12s;
   border-left: 2px solid transparent;
 }
-.note-item:hover { background: var(--bg-hover); }
+.note-item:hover {
+  background: var(--bg-hover);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .08);
+}
 .note-item.active {
-  background: var(--bg-active);
+  background: var(--accent-soft);
   border-left-color: var(--accent);
+}
+.note-item.active .note-item-title {
+  font-weight: 600;
+  color: var(--text);
 }
 
 .note-item-title {
@@ -521,6 +528,12 @@ kbd {
   gap: 10px;
 }
 
+/* 视图切换组与右侧操作组之间的细分隔线 */
+.toolbar-actions > .mode-switch {
+  padding-right: 10px;
+  border-right: 1px solid var(--border-soft);
+}
+
 /* ---------- 插入工具条 ---------- */
 .insert-group {
   display: flex;
@@ -621,6 +634,8 @@ kbd {
   font-size: 14.5px;
   line-height: 1.78;
   word-wrap: break-word;
+  max-width: 880px;
+  margin: 0 auto;
 }
 
 /* ---------- 预览里就地编辑 ---------- */
@@ -905,12 +920,14 @@ kbd {
 }
 
 .markdown-body thead th {
-  background: var(--bg-side);
+  background: var(--accent-soft);
   font-weight: 600;
   white-space: nowrap;
 }
 
 .markdown-body tbody tr:nth-child(even) { background: rgba(127, 127, 127, .05); }
+
+.markdown-body tbody tr:hover { background: var(--bg-hover); }
 
 /* ---------- 高亮块（callout） ---------- */
 .callout {
@@ -1406,6 +1423,13 @@ details.fold[open] summary::before { transform: rotate(90deg); }
   margin: 4px 0;
   border-radius: var(--r-md);
   vertical-align: middle;
+  box-shadow: 0 1px 8px rgba(0, 0, 0, .10);
+}
+
+/* 独立成段的图片（整段只有图）：块级居中；行内图保持 inline-block 不被撑开 */
+.markdown-body img.img-block {
+  display: block;
+  margin: 10px auto;
 }
 
 /* ---------- 状态栏 ---------- */
@@ -1689,6 +1713,89 @@ details.fold[open] summary::before { transform: rotate(90deg); }
   white-space: nowrap;
 }
 .trash-meta { margin-top: 2px; font-size: 11px; color: var(--text-faint); }
+
+/* ---------- 抽屉笔记行（最近修改 / 收藏） ---------- */
+.drawer-note-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  cursor: pointer;
+  transition: background .12s;
+}
+.drawer-note-row:hover { background: var(--bg-hover); }
+.drawer-note-row.active { background: var(--accent-soft); }
+.dnr-main { flex: 1; min-width: 0; }
+.dnr-title {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dnr-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-group {
+  margin: 12px 10px 6px;
+  font-size: 11px;
+  color: var(--text-faint);
+  letter-spacing: .04em;
+}
+
+/* ---------- 星标按钮 ---------- */
+.star-btn {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 3px 5px;
+  border-radius: var(--r-sm);
+  color: var(--text-faint);
+  transition: color .12s, background .12s;
+}
+.star-btn:hover { background: var(--bg-hover); color: var(--text); }
+.star-btn.on { color: #f5a623; }
+
+/* 侧栏树行内：星标固定右上角，不占文本流 */
+.note-item .star-btn { position: absolute; right: 8px; top: 9px; }
+.note-item .note-item-title { padding-right: 20px; }
+
+/* ---------- 库概览 ---------- */
+.stat-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 10px 10px 2px;
+}
+.stat-card {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-lg);
+  background: var(--bg-side);
+  padding: 12px 14px;
+}
+.stat-value { font-size: 18px; font-weight: 600; }
+.stat-label { margin-top: 3px; font-size: 11px; color: var(--text-faint); }
+.stat-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  font-size: 12.5px;
+}
+.stat-row:hover { background: var(--bg-hover); }
+.stat-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.stat-row-num { flex: 0 0 auto; color: var(--text-faint); font-size: 11.5px; }
 
 .restore-btn {
   flex: 0 0 auto;
@@ -2007,6 +2114,8 @@ details.fold[open] summary::before { transform: rotate(90deg); }
 
   .markdown-body {
     padding: 0 !important;
+    max-width: none !important;
+    margin: 0 !important;
     color: #111 !important;
     font-size: 12.5pt;
   }

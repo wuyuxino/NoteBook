@@ -12,6 +12,7 @@ const LS = {
   collapsed: 'notebook.collapsed',
   sidebarWidth: 'notebook.sidebarWidth',
   splitRatio: 'notebook.splitRatio',
+  stars: 'notebook.stars',
 };
 
 /* 一次性迁移：旧版本 localStorage 键 localnote.* → notebook.*，保留主题 / 布局 / 上次打开笔记等偏好 */
@@ -74,6 +75,9 @@ const el = {
   btnActivity: document.getElementById('btn-activity'),
   btnHistory: document.getElementById('btn-history'),
   btnTodo: document.getElementById('btn-todo'),
+  btnRecent: document.getElementById('btn-recent'),
+  btnStars: document.getElementById('btn-stars'),
+  btnStats: document.getElementById('btn-stats'),
   searchPanel: document.getElementById('search-panel'),
   replace: document.getElementById('replace'),
   replaceFind: document.getElementById('replace-find'),
@@ -135,6 +139,32 @@ function persistCollapsed() {
   } catch { /* 隐私模式忽略 */ }
 }
 
+function loadStars() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS.stars) || '[]');
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistStars() {
+  try {
+    localStorage.setItem(LS.stars, JSON.stringify([...state.stars]));
+  } catch { /* 隐私模式忽略 */ }
+}
+
+function isStarred(id) {
+  return !!id && state.stars.has(id);
+}
+
+function toggleStar(id) {
+  if (!id) return;
+  if (state.stars.has(id)) state.stars.delete(id);
+  else state.stars.add(id);
+  persistStars();
+}
+
 const state = {
   notes: [],
   folders: [],
@@ -144,6 +174,7 @@ const state = {
   activeTag: '',
   selectedFolder: '',
   collapsed: new Set(loadCollapsed()),
+  stars: new Set(loadStars()),
   drag: null,
   currentId: null,
   mode: 'split',
@@ -1253,7 +1284,21 @@ function noteRow(note, depth) {
   meta.className = 'note-item-meta';
   meta.textContent = `${fmtTime(note.mtime)} · ${note.size} 字`;
 
-  row.append(title, meta);
+  const star = document.createElement('button');
+  star.type = 'button';
+  star.className = 'star-btn' + (isStarred(note.id) ? ' on' : '');
+  star.title = isStarred(note.id) ? '取消收藏' : '收藏';
+  star.textContent = isStarred(note.id) ? '★' : '☆';
+  star.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    toggleStar(note.id);
+    star.classList.toggle('on');
+    star.textContent = isStarred(note.id) ? '★' : '☆';
+    star.title = isStarred(note.id) ? '取消收藏' : '收藏';
+    if (drawerMode === 'stars') renderStars();
+  });
+
+  row.append(title, meta, star);
 
   if (note.tags && note.tags.length) {
     const tagWrap = document.createElement('div');
@@ -1541,6 +1586,15 @@ function setupFoldTitleHooks() {
   });
 }
 
+function markBlockImages() {
+  for (const p of el.preview.querySelectorAll('p')) {
+    const imgs = p.querySelectorAll(':scope > img');
+    if (!imgs.length) continue;
+    // 段落去掉图片后没有可见文本，才算独立成段的图
+    if (!p.textContent.trim()) imgs.forEach((i) => i.classList.add('img-block'));
+  }
+}
+
 function renderPreview() {
   if (blockEditState || cellEditState || inlineEditState) return;   // 正在就地编辑时不要重绘，否则编辑框会被冲掉
   knownNotes = new Set(state.notes.map((n) => n.id));
@@ -1552,6 +1606,7 @@ function renderPreview() {
   scheduleMermaid();
   setupHtmlFrames();
   setupFoldTitleHooks();
+  markBlockImages();
   if (state.calZoomLine !== null) syncCalZoom();
   if (searchQuery) highlightPreviewQuery(false);
   // 恢复期间冻结联动，恢复动作本身触发的 scroll 事件不再回写编辑器
@@ -2423,7 +2478,7 @@ function openDrawer(mode) {
   el.drawer.hidden = false;
   el.drawer.classList.toggle('wide', mode === 'activity');
   el.drawer.classList.toggle('history', mode === 'history' || mode === 'todo');
-  const titles = { trash: '回收站', activity: '写作热力图', history: '历史版本', todo: '全部待办', outline: '大纲', backlink: '反向链接', assets: '附件清理' };
+  const titles = { trash: '回收站', activity: '写作热力图', history: '历史版本', todo: '全部待办', outline: '大纲', backlink: '反向链接', assets: '附件清理', recent: '最近修改', stars: '收藏', stats: '库概览' };
   el.drawerTitle.textContent = titles[mode] || '大纲';
   if (mode === 'trash') renderTrash();
   else if (mode === 'assets') renderAssets();
@@ -2431,6 +2486,9 @@ function openDrawer(mode) {
   else if (mode === 'history') renderHistory();
   else if (mode === 'todo') renderTodos();
   else if (mode === 'backlink') renderBacklinks();
+  else if (mode === 'recent') renderRecent();
+  else if (mode === 'stars') renderStars();
+  else if (mode === 'stats') renderStats();
   else renderOutline();
 }
 
@@ -2766,6 +2824,150 @@ function jumpToLine(lineNo) {
   el.editor.setSelectionRange(pos, pos);
   closeDrawer();
   setStatus(`跳到第 ${lineNo + 1} 行`);
+}
+
+/* ---------- 抽屉通用：笔记行 ---------- */
+
+function drawerNoteRow(note, opts = {}) {
+  const row = document.createElement('div');
+  row.className = 'drawer-note-row' + (note.id === state.currentId ? ' active' : '');
+
+  const main = document.createElement('div');
+  main.className = 'dnr-main';
+  const title = document.createElement('div');
+  title.className = 'dnr-title';
+  title.textContent = noteBase(note.id);
+  const meta = document.createElement('div');
+  meta.className = 'dnr-meta';
+  const folder = note.folder || noteParent(note.id);
+  meta.textContent = `${folder || '根目录'} · ${fmtTime(note.mtime)} · ${note.size} 字`;
+  main.append(title, meta);
+  row.appendChild(main);
+
+  if (opts.star) {
+    const star = document.createElement('button');
+    star.type = 'button';
+    star.className = 'star-btn' + (isStarred(note.id) ? ' on' : '');
+    star.title = isStarred(note.id) ? '取消收藏' : '收藏';
+    star.textContent = isStarred(note.id) ? '★' : '☆';
+    star.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      toggleStar(note.id);
+      star.classList.toggle('on');
+      star.textContent = isStarred(note.id) ? '★' : '☆';
+      star.title = isStarred(note.id) ? '取消收藏' : '收藏';
+      if (drawerMode === 'stars') renderStars();
+    });
+    row.appendChild(star);
+  }
+
+  row.addEventListener('click', () => {
+    closeDrawer();
+    openNote(note.id, { focus: true });
+  });
+  return row;
+}
+
+function renderRecent() {
+  const body = el.drawerBody;
+  body.textContent = '';
+  const notes = [...state.notes].sort((a, b) => b.mtime - a.mtime).slice(0, 30);
+  if (!notes.length) {
+    body.innerHTML = '<div class="drawer-empty">还没有笔记。</div>';
+    return;
+  }
+  const now = Date.now();
+  const todayStr = new Date().toDateString();
+  const yesterdayStr = new Date(now - 86400000).toDateString();
+  const buckets = { today: [], yesterday: [], week: [], older: [] };
+  for (const n of notes) {
+    const d = new Date(n.mtime).toDateString();
+    if (d === todayStr) buckets.today.push(n);
+    else if (d === yesterdayStr) buckets.yesterday.push(n);
+    else if (now - n.mtime < 7 * 86400000) buckets.week.push(n);
+    else buckets.older.push(n);
+  }
+  const labels = [['今天', buckets.today], ['昨天', buckets.yesterday], ['近 7 天', buckets.week], ['更早', buckets.older]];
+  for (const [label, list] of labels) {
+    if (!list.length) continue;
+    const head = document.createElement('div');
+    head.className = 'drawer-group';
+    head.textContent = label;
+    body.appendChild(head);
+    for (const n of list) body.appendChild(drawerNoteRow(n, { star: true }));
+  }
+}
+
+function renderStars() {
+  const body = el.drawerBody;
+  body.textContent = '';
+  const notes = state.notes.filter((n) => isStarred(n.id)).sort((a, b) => b.mtime - a.mtime);
+  if (!notes.length) {
+    body.innerHTML = '<div class="drawer-empty">还没有收藏。点笔记行上的 ☆ 即可收藏。</div>';
+    return;
+  }
+  for (const n of notes) body.appendChild(drawerNoteRow(n, { star: true }));
+}
+
+async function renderStats() {
+  const body = el.drawerBody;
+  body.textContent = '';
+  const notes = state.notes;
+  const totalChars = notes.reduce((s, n) => s + (n.size || 0), 0);
+  const now = Date.now();
+  const week = notes.filter((n) => now - n.mtime < 7 * 86400000).length;
+
+  let asset = { assetFiles: 0, assetBytes: 0 };
+  try {
+    asset = await api('/api/stats');
+  } catch { /* 附件统计失败不影响笔记维度 */ }
+
+  const grid = document.createElement('div');
+  grid.className = 'stat-grid';
+  const cards = [
+    ['笔记', `${notes.length} 篇`],
+    ['总字数', fmtChars(totalChars)],
+    ['近 7 天修改', `${week} 篇`],
+    ['附件', `${asset.assetFiles} 个 · ${fmtBytes(asset.assetBytes)}`],
+  ];
+  for (const [k, v] of cards) {
+    const c = document.createElement('div');
+    c.className = 'stat-card';
+    const val = document.createElement('div');
+    val.className = 'stat-value';
+    val.textContent = v;
+    const lab = document.createElement('div');
+    lab.className = 'stat-label';
+    lab.textContent = k;
+    c.append(val, lab);
+    grid.appendChild(c);
+  }
+  body.appendChild(grid);
+
+  const byFolder = new Map();
+  for (const n of notes) {
+    const f = n.folder || '根目录';
+    byFolder.set(f, (byFolder.get(f) || 0) + 1);
+  }
+  const top = [...byFolder.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  if (top.length) {
+    const head = document.createElement('div');
+    head.className = 'drawer-group';
+    head.textContent = '最活跃分类';
+    body.appendChild(head);
+    for (const [f, c] of top) {
+      const row = document.createElement('div');
+      row.className = 'stat-row';
+      const name = document.createElement('span');
+      name.className = 'stat-row-name';
+      name.textContent = f;
+      const num = document.createElement('span');
+      num.className = 'stat-row-num';
+      num.textContent = `${c} 篇`;
+      row.append(name, num);
+      body.appendChild(row);
+    }
+  }
 }
 
 async function renderTrash() {
@@ -4540,6 +4742,9 @@ el.btnOutline.addEventListener('click', () => openDrawer('outline'));
 el.btnBacklink.addEventListener('click', () => openDrawer('backlink'));
 el.btnTrash.addEventListener('click', () => openDrawer('trash'));
 if (el.btnAssets) el.btnAssets.addEventListener('click', () => openDrawer('assets'));
+if (el.btnRecent) el.btnRecent.addEventListener('click', () => openDrawer('recent'));
+if (el.btnStars) el.btnStars.addEventListener('click', () => openDrawer('stars'));
+if (el.btnStats) el.btnStats.addEventListener('click', () => openDrawer('stats'));
 el.btnActivity.addEventListener('click', () => openDrawer('activity'));
 el.drawerClose.addEventListener('click', closeDrawer);
 
@@ -5499,6 +5704,9 @@ const PALETTE_COMMANDS = [
   { name: '大纲', hint: '当前这一篇', run: () => openDrawer('outline') },
   { name: '反向链接', hint: '谁引用了这篇', run: () => openDrawer('backlink') },
   { name: '回收站', hint: '已删除的笔记', run: () => openDrawer('trash') },
+  { name: '最近修改', hint: '按时间倒序', run: () => openDrawer('recent') },
+  { name: '收藏', hint: '星标笔记', run: () => openDrawer('stars') },
+  { name: '库概览', hint: '篇数 / 字数 / 附件', run: () => openDrawer('stats') },
   { name: '导出 HTML', hint: '单文件、带样式', run: () => exportHtml() },
   { name: '整库备份（zip）', hint: '全部笔记 + 附件', run: () => downloadBackup() },
   { name: '快捷键面板', hint: 'Ctrl+/', run: () => openShortcuts() },
