@@ -14,6 +14,7 @@ const LS = {
   splitRatio: 'notebook.splitRatio',
   stars: 'notebook.stars',
   lastBackup: 'notebook.lastBackup',
+  recentEmoji: 'notebook.recentEmoji',
 };
 
 /* 一次性迁移：旧版本 localStorage 键 localnote.* → notebook.*，保留主题 / 布局 / 上次打开笔记等偏好 */
@@ -49,6 +50,10 @@ const el = {
   btnTheme: document.getElementById('btn-theme'),
   btnDelete: document.getElementById('btn-delete'),
   btnClean: document.getElementById('btn-clean'),
+  btnUndo: document.getElementById('btn-undo'),
+  btnRedo: document.getElementById('btn-redo'),
+  btnCollapseAll: document.getElementById('btn-collapse-all'),
+  btnExpandAll: document.getElementById('btn-expand-all'),
   welcome: document.getElementById('welcome'),
   workspace: document.getElementById('workspace'),
   noteName: document.getElementById('note-name'),
@@ -398,6 +403,12 @@ function inlineMd(raw, lineNo) {
     const name = rawName.trim();
     const exists = knownNotes.has(name);
     return `<a class="wiki-link${exists ? '' : ' missing'}" data-note="${name}">${name}</a>`;
+  });
+  // 行内 #标签 → 可点标签链接触发筛选
+  s = s.replace(/(^|\s)#([^\s#.,;:，。、：；！!?？()（）\[\]{}"'`<>|]+)/g, (_, pre, tag) => {
+    const clean = tag.trim().replace(/[\/\-_]+$/, '');
+    if (!clean) return _;
+    return `${pre}<a class="tag-link" data-tag="${clean}">#${clean}</a>`;
   });
   s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g,
     '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
@@ -1039,6 +1050,15 @@ function mdToHtml(text) {
  * ================================================================ */
 
 const noteBase = (id) => String(id || '').split('/').pop();
+
+/** 解析双链目标：先按完整 id 精确匹配，再按文件名（basename）兜底；找不到返回 null */
+function resolveNoteId(name) {
+  if (!name) return null;
+  const exact = state.notes.find((n) => n.id === name);
+  if (exact) return exact.id;
+  const byBase = state.notes.find((n) => noteBase(n.id) === name);
+  return byBase ? byBase.id : null;
+}
 const noteParent = (id) => (String(id || '').includes('/') ? id.slice(0, id.lastIndexOf('/')) : '');
 const folderParent = (pathStr) => noteParent(pathStr);
 
@@ -1065,6 +1085,18 @@ function toggleFolder(path) {
   if (state.collapsed.has(path)) state.collapsed.delete(path);
   else state.collapsed.add(path);
   persistCollapsed();
+}
+
+function collapseAllFolders() {
+  state.folders.forEach((f) => state.collapsed.add(f));
+  persistCollapsed();
+  renderList();
+}
+
+function expandAllFolders() {
+  state.collapsed.clear();
+  persistCollapsed();
+  renderList();
 }
 
 /** 按手动顺序表排序：表内条目按表序在前，未登记的回退默认序附后 */
@@ -1604,8 +1636,9 @@ function markBlockImages() {
 
 function renderPreview() {
   if (blockEditState || cellEditState || inlineEditState) return;   // 正在就地编辑时不要重绘，否则编辑框会被冲掉
-  knownNotes = new Set(state.notes.map((n) => n.id));
-  if (state.currentId) knownNotes.add(state.currentId);
+  knownNotes = new Set();
+  for (const n of state.notes) { knownNotes.add(n.id); knownNotes.add(noteBase(n.id)); }
+  if (state.currentId) { knownNotes.add(state.currentId); knownNotes.add(noteBase(state.currentId)); }
   // 重绘前先记住预览滚动比例；innerHTML 整体重建会让新内容重新布局，
   // 若不按比例恢复，预览会被甩回顶部并触发反向联动，长文输入时表现为滚动条 / 画面抖动
   const ratio = scrollRatioOf(el.previewPane);
@@ -1896,6 +1929,16 @@ async function deleteNote() {
   await deleteNoteById(state.currentId);
 }
 
+/** 复制本篇的 [[双链]] 到剪贴板，便于在别的笔记里互链 */
+function copyNoteLink(id) {
+  if (!id) return;
+  const link = `[[${noteBase(id)}]]`;
+  navigator.clipboard.writeText(link).then(
+    () => toast(`已复制双链 ${link}`),
+    () => toast('复制失败，请手动选择', true),
+  );
+}
+
 /** 克隆一篇为副本：同目录、正文复制；重名由后端自动加序号 */
 async function cloneNote(id) {
   if (!id) return;
@@ -2133,7 +2176,7 @@ function openNoteMenu(id, x, y) {
   noteMenuId = id;
   el.noteMenu.hidden = false;
   const w = 152;
-  const h = 112;
+  const h = 150;
   el.noteMenu.style.left = `${Math.max(6, Math.min(x, window.innerWidth - w - 8))}px`;
   el.noteMenu.style.top = `${Math.max(6, Math.min(y, window.innerHeight - h - 8))}px`;
 }
@@ -2150,6 +2193,7 @@ el.noteMenu.addEventListener('click', async (ev) => {
   const id = noteMenuId;
   closeNoteMenu();
   if (act === 'rename') await renameNoteById(id);
+  else if (act === 'copy-link') copyNoteLink(id);
   else if (act === 'clone') await cloneNote(id);
   else if (act === 'delete') await deleteNoteById(id);
 });
@@ -2159,6 +2203,9 @@ el.noteMenu.addEventListener('click', async (ev) => {
 function closeNewMenu() {
   el.newMenu.hidden = true;
 }
+
+if (el.btnCollapseAll) el.btnCollapseAll.addEventListener('click', collapseAllFolders);
+if (el.btnExpandAll) el.btnExpandAll.addEventListener('click', expandAllFolders);
 
 el.btnNew.addEventListener('click', (ev) => {
   ev.stopPropagation();
@@ -3343,9 +3390,30 @@ const EMOJI_GROUPS = [
   { name: '爱心符号', list: ['❤️','🧡','💛','💚','💙','💜','🖤','🤍','💯','✅','❌','❓','❕','⚠️','✔️','➕','➖','🔝','➡️','⬅️','⬆️','⬇️','↔️','🔄','🔍','🔗','🔒','🔑','📅','📈','📉','🗒️'] },
 ];
 
+const RECENT_EMOJI_MAX = 12;
+function loadRecentEmoji() {
+  try { return JSON.parse(localStorage.getItem(LS.recentEmoji) || '[]'); } catch { return []; }
+}
+function pushRecentEmoji(ch) {
+  const list = [ch, ...loadRecentEmoji().filter((e) => e !== ch)].slice(0, RECENT_EMOJI_MAX);
+  localStorage.setItem(LS.recentEmoji, JSON.stringify(list));
+}
+
 function renderEmoji() {
   const body = el.drawerBody;
   body.textContent = '';
+
+  const recent = loadRecentEmoji();
+  if (recent.length) {
+    const head = document.createElement('div');
+    head.className = 'drawer-group';
+    head.textContent = '最近使用';
+    const grid = document.createElement('div');
+    grid.className = 'emoji-grid';
+    recent.forEach((ch) => grid.appendChild(emojiButton(ch)));
+    body.append(head, grid);
+  }
+
   for (const group of EMOJI_GROUPS) {
     const head = document.createElement('div');
     head.className = 'drawer-group';
@@ -3353,18 +3421,20 @@ function renderEmoji() {
     body.appendChild(head);
     const grid = document.createElement('div');
     grid.className = 'emoji-grid';
-    for (const ch of group.list) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'emoji-btn';
-      btn.textContent = ch;
-      btn.title = ch;
-      btn.addEventListener('mousedown', (ev) => ev.preventDefault());
-      btn.addEventListener('click', () => insertInline(ch));
-      grid.appendChild(btn);
-    }
+    for (const ch of group.list) grid.appendChild(emojiButton(ch));
     body.appendChild(grid);
   }
+}
+
+function emojiButton(ch) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'emoji-btn';
+  btn.textContent = ch;
+  btn.title = ch;
+  btn.addEventListener('mousedown', (ev) => ev.preventDefault());
+  btn.addEventListener('click', () => { pushRecentEmoji(ch); insertInline(ch); renderEmoji(); });
+  return btn;
 }
 
 function renderTagsDrawer() {  const body = el.drawerBody;
@@ -4167,8 +4237,19 @@ el.preview.addEventListener('click', (event) => {
   if (wiki) {
     event.preventDefault();
     const name = wiki.dataset.note;
-    if (state.notes.some((n) => n.id === name)) openNote(name);
+    const target = resolveNoteId(name);
+    if (target) openNote(target);
     else createNamedNote(name);
+    return;
+  }
+
+  const tagLink = event.target.closest('.tag-link');
+  if (tagLink) {
+    event.preventDefault();
+    const tag = tagLink.dataset.tag;
+    state.activeTag = state.activeTag === tag ? '' : tag;
+    renderTags();
+    renderList();
     return;
   }
 
@@ -4571,7 +4652,7 @@ function startInlineEdit(host) {
 
 function handleBlockEdit(event) {
   if (event.target.closest('.block-edit')) return false;
-  if (event.target.closest('.wiki-link, .copy-btn, .task-check, .cal-nav, .cal-event, .cal-cell, .cal-zoom-btn, .cal-popup, .fold summary, .callout-type-btn, .callout-pop')) return false;
+  if (event.target.closest('.wiki-link, .tag-link, .copy-btn, .task-check, .cal-nav, .cal-event, .cal-cell, .cal-zoom-btn, .cal-popup, .fold summary, .callout-type-btn, .callout-pop')) return false;
 
   // 普通管道表格：点单元格直接进格内编辑（带坐标标记的才是管道表，html-table 合并表不命中）
   const cell = event.target.closest('td[data-cell-c], th[data-cell-c]');
@@ -4965,6 +5046,8 @@ el.fileInput.addEventListener('change', async () => {
 el.editor.addEventListener('input', markEdited);
 
 if (el.btnClean) el.btnClean.addEventListener('click', cleanHtmlInNote);
+if (el.btnUndo) el.btnUndo.addEventListener('click', () => { el.editor.focus(); document.execCommand('undo'); });
+if (el.btnRedo) el.btnRedo.addEventListener('click', () => { el.editor.focus(); document.execCommand('redo'); });
 
 /* ---------- 编辑器输入增强：表格 Tab / 智能续行 / 快捷包格式 ---------- */
 
@@ -6272,6 +6355,8 @@ const PALETTE_COMMANDS = [
   { name: '保存当前笔记', hint: 'Ctrl+S', run: () => saveNow().then(() => setStatus('已保存', 'ok')) },
   { name: '查找与替换', hint: 'Ctrl+H', run: () => openReplace() },
   { name: '全文搜索', hint: 'Ctrl+F', run: () => { el.search.focus(); el.search.select(); } },
+  { name: '折叠全部分类', hint: '侧栏树', run: collapseAllFolders },
+  { name: '展开全部分类', hint: '侧栏树', run: expandAllFolders },
   { name: '全部待办', hint: '跨笔记复选框', run: () => openDrawer('todo') },
   { name: '历史版本', hint: '当前这一篇', run: () => openDrawer('history') },
   { name: '写作热力图', hint: '全年', run: () => openDrawer('activity') },
@@ -6287,6 +6372,7 @@ const PALETTE_COMMANDS = [
   { name: '关系图谱', hint: '双链可视化', run: () => openDrawer('graph') },
   { name: '插入表情', hint: '常用 emoji 选插入', run: () => openDrawer('emoji') },
   { name: '复制为副本', hint: '当前笔记', run: () => cloneNote(state.currentId) },
+  { name: '复制双链', hint: '当前笔记 [[链接]]', run: () => copyNoteLink(state.currentId) },
   { name: '导出 Markdown', hint: '原始 .md 文件', run: () => exportMarkdown() },
   { name: '导出 HTML', hint: '单文件、带样式', run: () => exportHtml() },
   { name: '整库备份（zip）', hint: '全部笔记 + 附件', run: () => downloadBackup() },

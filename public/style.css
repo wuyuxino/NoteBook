@@ -1952,6 +1952,7 @@ details.fold[open] summary::before { transform: rotate(90deg); }
 
 /* ---------- 新建菜单 ---------- */
 .new-wrap { position: relative; }
+.head-actions { display: flex; align-items: center; gap: 4px; }
 .new-menu { right: 0; left: auto; min-width: 138px; }
 
 .folder-menu {
@@ -2151,6 +2152,16 @@ details.fold[open] summary::before { transform: rotate(90deg); }
   border-bottom: 1px dashed var(--text-faint);
 }
 .wiki-link.missing:hover { color: var(--accent); border-bottom-color: var(--accent); }
+.tag-link {
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: none;
+  border-bottom: 1px dashed transparent;
+  border-radius: 4px;
+  padding: 0 2px;
+  transition: border-color .12s, background .12s;
+}
+.tag-link:hover { border-bottom-color: var(--accent); background: var(--bg-hover); }
 
 /* ---------- 侧栏底部按钮组 ---------- */
 .foot-actions { display: flex; align-items: center; gap: 2px; }
