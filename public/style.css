@@ -27,6 +27,9 @@
   --ease: cubic-bezier(.22, .61, .36, 1);
   --dur: 150ms;
   --mask: rgba(0, 0, 0, .58);
+  /* 正文排版：编辑器与预览共用，保证行节奏一致 */
+  --body-font-size: 14.5px;
+  --body-line-height: 1.78;
   /* 代码高亮配色（暗色，One Dark 系） */
   --code-kw: #c792ea;
   --code-str: #a5d68a;
@@ -622,8 +625,8 @@ kbd {
   resize: none;
   background: transparent;
   font-family: "Cascadia Mono", Consolas, "Microsoft YaHei Mono", "Microsoft YaHei", monospace;
-  font-size: 14px;
-  line-height: 1.75;
+  font-size: var(--body-font-size);
+  line-height: var(--body-line-height);
   tab-size: 2;
 }
 #editor::placeholder { color: var(--text-faint); }
@@ -631,8 +634,8 @@ kbd {
 /* ---------- 预览排版 ---------- */
 .markdown-body {
   padding: 26px 34px 90px;
-  font-size: 14.5px;
-  line-height: 1.78;
+  font-size: var(--body-font-size);
+  line-height: var(--body-line-height);
   word-wrap: break-word;
   max-width: 880px;
   margin: 0 auto;
@@ -1794,8 +1797,73 @@ details.fold[open] summary::before { transform: rotate(90deg); }
   font-size: 12.5px;
 }
 .stat-row:hover { background: var(--bg-hover); }
+.stat-row.clickable { cursor: pointer; }
+.stat-row.active { background: var(--accent-soft); }
+.stat-row.active .stat-row-name { color: var(--accent); font-weight: 600; }
 .stat-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .stat-row-num { flex: 0 0 auto; color: var(--text-faint); font-size: 11.5px; }
+
+/* ---------- 模板库 ---------- */
+.tpl-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin: 0 10px 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-lg);
+  background: var(--bg-side);
+}
+.tpl-info { min-width: 0; }
+.tpl-name { font-size: 13px; font-weight: 600; }
+.tpl-desc { margin-top: 2px; font-size: 11.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl-acts { flex: 0 0 auto; display: flex; gap: 6px; }
+.tpl-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-hover);
+  color: var(--text);
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  cursor: pointer;
+}
+.tpl-btn:hover { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+
+/* ---------- 关系图谱 ---------- */
+.drawer-body.graph-mode { overflow: hidden; }
+.graph-svg { display: block; width: 100%; height: calc(100% - 26px); touch-action: none; }
+.graph-edge { stroke: var(--border); stroke-width: 1; opacity: .6; }
+.graph-edge.hot { stroke: var(--accent); opacity: .75; }
+.graph-node circle { fill: var(--bg-hover); stroke: var(--text-faint); stroke-width: 1.2; cursor: pointer; }
+.graph-node.current circle { fill: var(--accent); stroke: var(--accent); }
+.graph-node.dim { opacity: .3; }
+.graph-node text { fill: var(--text-faint); font-size: 9.5px; pointer-events: none; }
+.graph-node.current text { fill: var(--text); font-weight: 600; }
+.graph-node:hover circle { stroke: var(--accent); }
+
+/* ---------- 表情面板 ---------- */
+.drawer.emoji-mode { width: 380px; }
+.drawer.emoji-mode .drawer-body { overflow-x: hidden; }
+.emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+  gap: 6px;
+  padding: 2px 10px 10px;
+}
+.emoji-btn {
+  aspect-ratio: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  line-height: 1;
+  border: none;
+  background: transparent;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.emoji-btn:hover { background: var(--bg-hover); }
 
 .restore-btn {
   flex: 0 0 auto;
@@ -2616,9 +2684,9 @@ mark.search-hit-active {
 .hist-row:hover { border-color: var(--border); }
 
 .hist-open {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto auto;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   width: 100%;
   padding: 8px 10px;
@@ -2631,8 +2699,8 @@ mark.search-hit-active {
 }
 .hist-open:hover { background: var(--bg-hover); }
 .hist-time { font-variant-numeric: tabular-nums; }
-.hist-size { color: var(--text-faint); font-size: 11px; }
-.hist-badge { color: var(--accent); font-size: 10.5px; }
+.hist-size { justify-self: end; color: var(--text-faint); font-size: 11px; }
+.hist-badge { justify-self: end; min-width: 34px; text-align: right; color: var(--accent); font-size: 10.5px; }
 
 .hist-panel { padding: 8px 10px 10px; border-top: 1px solid var(--border-soft); background: var(--bg); }
 .hist-pre {
@@ -2998,6 +3066,17 @@ mark.search-hit-active {
 .modal-input:focus,
 #note-name:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* 全局键盘焦点环：仅 :focus-visible（鼠标点击不显示），覆盖按钮 / 链接 / 输入框 / 文本域 */
+button:focus-visible,
+a[href]:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
+  outline: none;
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 

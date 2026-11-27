@@ -71,9 +71,34 @@
           </svg>
         </button>
         <button id="btn-stars" class="icon-btn" title="收藏">★</button>
+        <button id="btn-tags" class="icon-btn" title="标签">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0l-6.2-6.2a2 2 0 0 1-.6-1.4V5a2 2 0 0 1 2-2h8a2 2 0 0 1 1.4.6l5.4 5.4a2 2 0 0 1 0 2.8z"/><circle cx="8.5" cy="8.5" r="1.2"/>
+          </svg>
+        </button>
         <button id="btn-stats" class="icon-btn" title="库概览">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <line x1="4" y1="20" x2="20" y2="20"/><rect x="5" y="13" width="3.2" height="7" rx="0.6"/><rect x="10.4" y="8" width="3.2" height="12" rx="0.6"/><rect x="15.8" y="4" width="3.2" height="16" rx="0.6"/>
+          </svg>
+        </button>
+        <button id="btn-templates" class="icon-btn" title="模板库">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7.5" height="7.5" rx="1"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1"/>
+          </svg>
+        </button>
+        <button id="btn-related" class="icon-btn" title="相关笔记">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="6" cy="6" r="2.6"/><circle cx="18" cy="18" r="2.6"/><circle cx="18" cy="6" r="2.6"/><circle cx="6" cy="18" r="2.6"/>
+          </svg>
+        </button>
+        <button id="btn-graph" class="icon-btn" title="关系图谱">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="5" cy="5.5" r="2.4"/><circle cx="19" cy="7" r="2.4"/><circle cx="12" cy="18" r="2.4"/><path d="M7.2 6.2l9.4 0M6.7 7.4l4 8.2M17.3 9.2l-4 7"/>
+          </svg>
+        </button>
+        <button id="btn-emoji" class="icon-btn" title="表情">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"/><path d="M8.3 14.3s1.1 1.7 3.7 1.7 3.7-1.7 3.7-1.7"/><circle cx="9" cy="9.5" r=".7" fill="currentColor"/><circle cx="15" cy="9.5" r=".7" fill="currentColor"/>
           </svg>
         </button>
         <button id="btn-trash" class="icon-btn" title="回收站">♻</button>
@@ -126,8 +151,10 @@
           <div class="export-wrap">
             <button id="btn-export" class="export-btn" title="导出">导出</button>
             <div id="export-menu" class="menu" hidden>
+              <button type="button" data-export="md">导出 Markdown</button>
               <button type="button" data-export="html">导出 HTML</button>
               <button type="button" data-export="print">打印 / 存为 PDF</button>
+              <button type="button" data-export="backup">整库备份（zip）</button>
             </div>
           </div>
           <button id="btn-clean" class="icon-btn" title="清理 HTML 标签：把网页复制来的 &lt;font&gt; 之类还原成纯文本">
@@ -168,6 +195,8 @@
   <button type="button" data-insert="badge">状态徽章</button>
   <button type="button" data-insert="progress">进度条</button>
   <button type="button" data-insert="link">链接卡片</button>
+  <div class="menu-group">表情</div>
+  <button type="button" data-insert="emoji">表情 😀</button>
       </div>
 
       <div id="editor-area" class="editor-area mode-split">
@@ -184,6 +213,7 @@
         <span id="status-text" class="status-text">就绪</span>
         <span class="status-right">
           <span id="word-count">0 字</span>
+          <span id="read-time" hidden></span>
           <span class="dot">·</span>
           <span id="saved-at">—</span>
         </span>
@@ -211,6 +241,7 @@
 
 <div id="note-menu" class="menu folder-menu" hidden>
   <button type="button" data-note="rename">重命名笔记</button>
+  <button type="button" data-note="clone">复制为副本</button>
   <button type="button" data-note="delete" class="danger-text">删除笔记</button>
 </div>
 

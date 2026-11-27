@@ -794,6 +794,62 @@ async function scanBacklinks(targetId) {
   return { target: targetId, count: items.length, items };
 }
 
+/* ---------- 关系图谱：汇总所有 [[双链]]，返回节点与边 ---------- */
+async function buildGraph() {
+  const notes = await listNotes();
+  const byId = new Map();
+  const byBase = new Map();
+  for (const n of notes) {
+    const base = n.id.includes('/') ? n.id.slice(n.id.lastIndexOf('/') + 1) : n.id;
+    byId.set(n.id, { id: n.id, base, folder: n.folder, tags: n.tags || [] });
+    if (!byBase.has(base)) byBase.set(base, n.id);
+  }
+
+  function resolveTarget(target) {
+    if (!target) return null;
+    if (byId.has(target)) return target;
+    if (byBase.has(target)) return byBase.get(target);
+    return null;
+  }
+
+  const edges = new Map();
+  async function walk(dir, prefix) {
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      if (entry.isDirectory()) {
+        if (!prefix && (entry.name === 'assets' || entry.name === '.trash' || entry.name === '.history')) continue;
+        await walk(path.join(dir, entry.name), prefix ? `${prefix}/${entry.name}` : entry.name);
+        continue;
+      }
+      if (!entry.name.toLowerCase().endsWith('.md')) continue;
+      const name = entry.name.slice(0, -3);
+      const id = prefix ? `${prefix}/${name}` : name;
+      let cached;
+      try { cached = await getCachedNote(id, path.join(dir, entry.name)); } catch { continue; }
+      const lines = cached.content.split('\n');
+      let inCode = false;
+      for (const line of lines) {
+        if (/^\s*```/.test(line)) { inCode = !inCode; continue; }
+        if (inCode) continue;
+        const clean = line.replace(/`[^`]*`/g, ' ');
+        WIKI_LINK_RE.lastIndex = 0;
+        let m;
+        while ((m = WIKI_LINK_RE.exec(clean))) {
+          const target = resolveTarget(m[1].trim());
+          if (!target || target === id) continue;
+          edges.set(`${id}→${target}`, { source: id, target });
+        }
+      }
+    }
+  }
+  await walk(NOTES_DIR, '');
+
+  return { nodes: [...byId.values()], edges: [...edges.values()] };
+}
+
+
 /* ---------- 孤儿附件：未被任何现存 / 回收站笔记引用的 assets 文件 ---------- */
 const ASSET_REF_RE = /(?:^|[/\s("'(`])assets\/([A-Za-z0-9._-]+)/g;
 
@@ -1603,6 +1659,15 @@ async function handleApi(req, res, url) {
   if (route === '/api/stats' && req.method === 'GET') {
     try {
       return sendJson(res, 200, await assetStats());
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
+    }
+  }
+
+  // 关系图谱：节点（笔记）+ 边（双链），只读聚合
+  if (route === '/api/graph' && req.method === 'GET') {
+    try {
+      return sendJson(res, 200, await buildGraph());
     } catch (err) {
       return sendJson(res, 500, { error: err.message });
     }
