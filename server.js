@@ -1867,7 +1867,7 @@ async function serveStatic(res, pathname) {
     const data = await fsp.readFile(file);
     res.writeHead(200, {
       'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
-      'Cache-Control': isAsset ? 'max-age=86400' : 'no-cache',
+      'Cache-Control': isAsset ? 'max-age=86400' : 'no-store',
     });
     res.end(data);
   } catch {

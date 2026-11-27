@@ -82,6 +82,7 @@ const el = {
   btnActivity: document.getElementById('btn-activity'),
   btnHistory: document.getElementById('btn-history'),
   btnTodo: document.getElementById('btn-todo'),
+  btnJot: document.getElementById('btn-jot'),
   btnRecent: document.getElementById('btn-recent'),
   btnStars: document.getElementById('btn-stars'),
   btnTags: document.getElementById('btn-tags'),
@@ -2653,7 +2654,7 @@ function openDrawer(mode) {
   el.drawer.classList.toggle('wide', mode === 'activity' || mode === 'graph');
   el.drawer.classList.toggle('history', mode === 'history' || mode === 'todo');
   el.drawer.classList.toggle('emoji-mode', mode === 'emoji');
-  const titles = { trash: '回收站', activity: '写作热力图', history: '历史版本', todo: '全部待办', outline: '大纲', backlink: '反向链接', assets: '附件清理', recent: '最近修改', stars: '收藏', tags: '标签', stats: '库概览', templates: '模板库', related: '相关笔记', graph: '关系图谱', emoji: '表情' };
+  const titles = { trash: '回收站', activity: '写作热力图', history: '历史版本', todo: '全部待办', outline: '大纲', backlink: '反向链接', assets: '附件清理', recent: '最近修改', stars: '收藏', tags: '标签', stats: '库概览', templates: '模板库', related: '相关笔记', graph: '关系图谱', emoji: '表情', jot: '小记' };
   el.drawerTitle.textContent = titles[mode] || '大纲';
   if (mode === 'trash') renderTrash();
   else if (mode === 'assets') renderAssets();
@@ -2669,6 +2670,7 @@ function openDrawer(mode) {
   else if (mode === 'related') renderRelated();
   else if (mode === 'graph') renderGraph();
   else if (mode === 'emoji') renderEmoji();
+  else if (mode === 'jot') renderJot();
   else renderOutline();
 }
 
@@ -3048,6 +3050,96 @@ function drawerNoteRow(note, opts = {}) {
     openNote(note.id, { focus: true });
   });
   return row;
+}
+
+const JOT_FOLDER = '小记';
+
+function jotSummary(note) {
+  const raw = String(note.preview || '').trim();
+  return raw.slice(0, 60) || noteBase(note.id);
+}
+
+function jotRow(note) {
+  const row = document.createElement('div');
+  row.className = 'jot-row';
+  const main = document.createElement('div');
+  main.className = 'jot-main';
+  const text = document.createElement('div');
+  text.className = 'jot-text';
+  text.textContent = jotSummary(note);
+  const meta = document.createElement('div');
+  meta.className = 'jot-meta';
+  meta.textContent = fmtTime(note.mtime);
+  main.append(text, meta);
+
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.className = 'jot-del';
+  del.title = '删除这条小记（进回收站）';
+  del.textContent = '×';
+  del.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    deleteNoteById(note.id).then(() => { if (drawerMode === 'jot') renderJot(); });
+  });
+
+  row.append(main, del);
+  row.addEventListener('click', () => { closeDrawer(); openNote(note.id, { focus: true }); });
+  return row;
+}
+
+async function saveJot(text) {
+  const content = text.trim();
+  if (!content) return;
+  const now = new Date();
+  const pad = (x) => String(x).padStart(2, '0');
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}-${pad(now.getMinutes())}`;
+  const name = `${JOT_FOLDER}/${stamp}`;
+  try {
+    await api('/api/notes', jsonPost({ content, name }));
+    await refreshNotes();
+    renderJot();
+    toast('已记一条小记');
+  } catch (err) {
+    toast(`保存失败：${err.message}`, true);
+  }
+}
+
+function renderJot() {
+  const body = el.drawerBody;
+  body.textContent = '';
+
+  const box = document.createElement('div');
+  box.className = 'jot-input-wrap';
+  const ta = document.createElement('textarea');
+  ta.className = 'jot-input';
+  ta.rows = 2;
+  ta.placeholder = '随手记一条…（回车保存，Shift+回车 换行）';
+  ta.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
+      const val = ta.value;
+      saveJot(val);
+    }
+  });
+  const hint = document.createElement('div');
+  hint.className = 'jot-hint';
+  hint.textContent = '回车保存 · 自动按时间命名';
+  box.append(ta, hint);
+  body.appendChild(box);
+
+  const notes = state.notes
+    .filter((n) => (n.folder || noteParent(n.id)) === JOT_FOLDER)
+    .sort((a, b) => b.mtime - a.mtime);
+
+  if (!notes.length) {
+    const empty = document.createElement('div');
+    empty.className = 'drawer-empty';
+    empty.textContent = '还没有小记，在上面输入第一条吧。';
+    body.appendChild(empty);
+    return;
+  }
+  for (const n of notes) body.appendChild(jotRow(n));
+  ta.focus();
 }
 
 function renderRecent() {
@@ -5376,6 +5468,7 @@ el.btnBacklink.addEventListener('click', () => toggleDrawer('backlink'));
 el.btnTrash.addEventListener('click', () => toggleDrawer('trash'));
 if (el.btnAssets) el.btnAssets.addEventListener('click', () => toggleDrawer('assets'));
 if (el.btnRecent) el.btnRecent.addEventListener('click', () => toggleDrawer('recent'));
+if (el.btnJot) el.btnJot.addEventListener('click', () => toggleDrawer('jot'));
 if (el.btnStars) el.btnStars.addEventListener('click', () => toggleDrawer('stars'));
 if (el.btnTags) el.btnTags.addEventListener('click', () => toggleDrawer('tags'));
 if (el.btnStats) el.btnStats.addEventListener('click', () => toggleDrawer('stats'));
@@ -6358,6 +6451,7 @@ const PALETTE_COMMANDS = [
   { name: '折叠全部分类', hint: '侧栏树', run: collapseAllFolders },
   { name: '展开全部分类', hint: '侧栏树', run: expandAllFolders },
   { name: '全部待办', hint: '跨笔记复选框', run: () => openDrawer('todo') },
+  { name: '小记', hint: '随手记一条，回车即存', run: () => openDrawer('jot') },
   { name: '历史版本', hint: '当前这一篇', run: () => openDrawer('history') },
   { name: '写作热力图', hint: '全年', run: () => openDrawer('activity') },
   { name: '大纲', hint: '当前这一篇', run: () => openDrawer('outline') },

@@ -1745,6 +1745,55 @@ details.fold[open] summary::before { transform: rotate(90deg); }
   white-space: nowrap;
 }
 
+/* 小记（随手记） */
+.jot-input-wrap { margin: 10px; }
+.jot-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  outline: none;
+}
+.jot-input:focus { border-color: var(--accent); }
+.jot-hint { margin-top: 4px; font-size: 11px; color: var(--text-faint); }
+.jot-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  cursor: pointer;
+  transition: background .12s;
+}
+.jot-row:hover { background: var(--bg-hover); }
+.jot-main { flex: 1; min-width: 0; }
+.jot-text {
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+}
+.jot-meta { margin-top: 2px; font-size: 11px; color: var(--text-faint); }
+.jot-del {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: none;
+  background: transparent;
+  color: var(--text-faint);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+}
+.jot-del:hover { background: var(--bg-hover); color: var(--text); }
+
 .drawer-group {
   margin: 12px 10px 6px;
   font-size: 11px;
