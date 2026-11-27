@@ -2594,6 +2594,11 @@ async function insertImage(file) { await insertAsset(file); }
 
 let drawerMode = 'outline';
 
+function toggleDrawer(mode) {
+  if (!el.drawer.hidden && drawerMode === mode) closeDrawer();
+  else openDrawer(mode);
+}
+
 function openDrawer(mode) {
   drawerMode = mode;
   el.drawer.hidden = false;
@@ -5283,19 +5288,19 @@ el.noteName.addEventListener('blur', () => { renameNote(); });
 el.btnNewEmpty.addEventListener('click', () => createNote());
 el.btnDelete.addEventListener('click', deleteNote);
 
-el.btnOutline.addEventListener('click', () => openDrawer('outline'));
-el.btnBacklink.addEventListener('click', () => openDrawer('backlink'));
-el.btnTrash.addEventListener('click', () => openDrawer('trash'));
-if (el.btnAssets) el.btnAssets.addEventListener('click', () => openDrawer('assets'));
-if (el.btnRecent) el.btnRecent.addEventListener('click', () => openDrawer('recent'));
-if (el.btnStars) el.btnStars.addEventListener('click', () => openDrawer('stars'));
-if (el.btnTags) el.btnTags.addEventListener('click', () => openDrawer('tags'));
-if (el.btnStats) el.btnStats.addEventListener('click', () => openDrawer('stats'));
-if (el.btnTemplates) el.btnTemplates.addEventListener('click', () => openDrawer('templates'));
-if (el.btnRelated) el.btnRelated.addEventListener('click', () => openDrawer('related'));
-if (el.btnGraph) el.btnGraph.addEventListener('click', () => openDrawer('graph'));
-if (el.btnEmoji) el.btnEmoji.addEventListener('click', () => openDrawer('emoji'));
-el.btnActivity.addEventListener('click', () => openDrawer('activity'));
+el.btnOutline.addEventListener('click', () => toggleDrawer('outline'));
+el.btnBacklink.addEventListener('click', () => toggleDrawer('backlink'));
+el.btnTrash.addEventListener('click', () => toggleDrawer('trash'));
+if (el.btnAssets) el.btnAssets.addEventListener('click', () => toggleDrawer('assets'));
+if (el.btnRecent) el.btnRecent.addEventListener('click', () => toggleDrawer('recent'));
+if (el.btnStars) el.btnStars.addEventListener('click', () => toggleDrawer('stars'));
+if (el.btnTags) el.btnTags.addEventListener('click', () => toggleDrawer('tags'));
+if (el.btnStats) el.btnStats.addEventListener('click', () => toggleDrawer('stats'));
+if (el.btnTemplates) el.btnTemplates.addEventListener('click', () => toggleDrawer('templates'));
+if (el.btnRelated) el.btnRelated.addEventListener('click', () => toggleDrawer('related'));
+if (el.btnGraph) el.btnGraph.addEventListener('click', () => toggleDrawer('graph'));
+if (el.btnEmoji) el.btnEmoji.addEventListener('click', () => toggleDrawer('emoji'));
+el.btnActivity.addEventListener('click', () => toggleDrawer('activity'));
 el.drawerClose.addEventListener('click', closeDrawer);
 
 el.btnExport.addEventListener('click', (event) => {
@@ -5356,16 +5361,16 @@ window.addEventListener('keydown', (event) => {
     el.search.select();
   } else if (event.shiftKey && key === 'm') {
     event.preventDefault();
-    openDrawer('templates');
+    toggleDrawer('templates');
   } else if (event.shiftKey && key === 'd') {
     event.preventDefault();
-    openDrawer('related');
+    toggleDrawer('related');
   } else if (event.shiftKey && key === 'l') {
     event.preventDefault();
-    openDrawer('graph');
+    toggleDrawer('graph');
   } else if (event.shiftKey && key === 'e') {
     event.preventDefault();
-    openDrawer('emoji');
+    toggleDrawer('emoji');
   } else if (key === 'g' && !event.altKey) {
     if (!searchMarks.length) return;
     event.preventDefault();
@@ -6114,7 +6119,7 @@ function buildHistPanel(panel, snap, item, id) {
   showPreview();
 }
 
-if (el.btnHistory) el.btnHistory.addEventListener('click', () => openDrawer('history'));
+if (el.btnHistory) el.btnHistory.addEventListener('click', () => toggleDrawer('history'));
 
 /* ---------- 3.5 跨笔记待办汇总 ---------- */
 
@@ -6255,7 +6260,7 @@ async function renderTodos() {
   }
 }
 
-if (el.btnTodo) el.btnTodo.addEventListener('click', () => openDrawer('todo'));
+if (el.btnTodo) el.btnTodo.addEventListener('click', () => toggleDrawer('todo'));
 
 /* ---------- Ctrl+P 命令面板 ---------- */
 
