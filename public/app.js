@@ -1697,6 +1697,8 @@ function markEdited() {
   setStatus('编辑中…', 'dirty');
   updateWordCount();
   schedulePreview();
+  // 预览重绘完再跟随，否则刚滚好又被重绘的锚点还原改回去
+  scheduleCursorFollow(160);
   scheduleSave();
 }
 
@@ -5733,6 +5735,7 @@ function applyMode(mode) {
 let scrollSyncUntil = 0;
 let lastEditAt = 0;   // 最近一次正文输入时间；打字后的一小段窗口内不做任何滚动联动
 let previewUserScrollAt = 0;   // 用户手动滚预览的时间戳；只有这时候才允许反向拽编辑器
+let editorUserScrollAt = 0;    // 用户手动滚编辑区的时间戳；只有这时候才允许正向同步
 
 const normText = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
@@ -5782,10 +5785,158 @@ function applyScrollRatio(node, ratio) {
   node.scrollTop = ratio * max;
 }
 
+/* ---------------- 预览跟随光标 ----------------
+ * 分屏时，把光标所在那一段在右侧对准视口；块本来就完整可见时一律不动，
+ * 所以连续打字时右侧是"安静"的，只有段落跨出视口才滚一次。
+ */
+
+let cursorFollowTimer = 0;
+
+/** 统一指纹：两侧都剥掉强调/反引号符号、去掉全部空白再比，
+ *  因为预览里表格单元格文本是直接拼接的，中间没有空格 */
+function mdFinger(s) {
+  return String(s || '').replace(/[*_~`]/g, '').replace(/\s+/g, '').trim();
+}
+
+/** 光标所在行的可识别文本：剥掉行首 Markdown 结构标记，空行/纯符号行向上借最近的非空行 */
+function cursorLineKey() {
+  const text = el.editor.value;
+  const pos = el.editor.selectionStart || 0;
+  let start = text.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
+  let fallback = '';
+  for (let n = 0; n < 3; n++) {
+    const end = text.indexOf('\n', start);
+    const raw = text.slice(start, end === -1 ? text.length : end);
+    const rawTrim = raw.trim();
+    let s = rawTrim;
+    // 逐层剥行首标记：多级 #、>、列表符号、有序序号、表格竖线
+    for (let k = 0; k < 4; k++) {
+      const before = s;
+      s = s.replace(/^#{1,6}[ \t]*/, '').replace(/^>[ \t]*/, '')
+        .replace(/^[-+][ \t]+/, '').replace(/^[0-9]+[.)][ \t]+/, '')
+        .replace(/^\|/, '');
+      if (s === before) break;
+    }
+    // 表格行整行去掉竖线：预览里单元格文本是直接拼在一起的
+    if (rawTrim.startsWith('|')) s = s.replace(/\|/g, ' ');
+    const cleaned = mdFinger(s);
+    const meaningful = /[\u4e00-\u9fa5A-Za-z0-9]/.test(cleaned);
+    if (meaningful && cleaned.length >= 4) return { key: cleaned.slice(0, 24), pos };
+    if (meaningful && !fallback) fallback = cleaned;
+    if (start === 0) break;
+    start = text.lastIndexOf('\n', start - 2) + 1;
+  }
+  return { key: fallback.slice(0, 24), pos };
+}
+
+/** 按字符数比例估一个起始块号，避免同名文本（"12"、"end"）从头命中错块 */
+function previewSearchStart(pos) {
+  const children = el.preview.children;
+  if (!children.length) return 0;
+  let sum = 0;
+  const lens = [];
+  for (const node of children) {
+    const l = (node.textContent || '').length;
+    lens.push(l);
+    sum += l;
+  }
+  if (!sum) return 0;
+  const total = Math.max(1, el.editor.value.length);
+  const target = Math.min(1, Math.max(0, pos / total)) * sum;
+  let acc = 0;
+  for (let i = 0; i < lens.length; i++) {
+    acc += lens[i];
+    if (acc >= target) return i;
+  }
+  return children.length - 1;
+}
+
+function findPreviewBlock(key, start) {
+  const children = el.preview.children;
+  if (!key) return null;
+  const hit = (node) => mdFinger(node.textContent).includes(key);
+  for (let d = 0; d < children.length; d++) {
+    const after = start + d;
+    if (after < children.length && hit(children[after])) return children[after];
+    const before = start - d;
+    if (d && before >= 0 && hit(children[before])) return children[before];
+  }
+  return null;
+}
+
+function followCursorInPreview() {
+  if (state.mode !== 'split' || !state.currentId) return;
+  if (!el.preview || !el.previewPane) return;
+  const { key } = cursorLineKey();
+  if (!key) return;
+  const hit = findPreviewBlock(key, previewSearchStart(el.editor.selectionStart || 0));
+  if (!hit) return;
+  const pane = el.previewPane;
+  const paneRect = pane.getBoundingClientRect();
+  const visH = pane.clientHeight;
+  if (!visH) return;
+  const r = hit.getBoundingClientRect();
+  const safeTop = paneRect.top + 8;
+  const safeBottom = paneRect.bottom - 8;
+  const tall = r.height > visH * 0.8;          // 比视口还高的块（大表格、长代码）
+  // 已经完全在视口里就不动 —— 这是"打字时右侧不抖"的关键
+  if (r.top >= safeTop && r.bottom <= safeBottom) return;
+  if (tall && r.top >= safeTop && r.top <= paneRect.bottom - 80) return;
+  // 长块只有一小截尾巴被切掉时也别动，否则每挪一行都要蹭一下
+  const overlap = Math.min(r.bottom, safeBottom) - Math.max(r.top, safeTop);
+  if (overlap > 0 && overlap / Math.max(1, r.height) >= 0.85) return;
+  const targetTop = visH * (tall ? 0.15 : 0.28);
+  const move = (r.top - paneRect.top) - targetTop;
+  scrollSyncUntil = Date.now() + 300;
+  pane.scrollTop = Math.max(0, pane.scrollTop + move);
+}
+
+function scheduleCursorFollow(delay = 160) {
+  clearTimeout(cursorFollowTimer);
+  cursorFollowTimer = setTimeout(followCursorInPreview, delay);
+}
+
+/** 编辑区按滚动比例 → 预览按"文本比例"落块。
+ *  像素比例不可靠（预览里代码块/表格/图片高度参差，同一比例可能是完全不同的段落），
+ *  换成"累计字符比例"就能落到内容真对应的那一块。 */
+function applyTextRatioToPreview(ratio) {
+  const pane = el.previewPane;
+  const children = el.preview.children;
+  if (!pane || !children.length) return false;
+  let sum = 0;
+  const lens = [];
+  for (const node of children) {
+    const l = (node.textContent || '').length;
+    lens.push(l);
+    sum += l;
+  }
+  if (!sum) return false;
+  const want = Math.min(1, Math.max(0, ratio)) * sum;
+  let acc = 0;
+  let hit = children[children.length - 1];
+  for (let i = 0; i < lens.length; i++) {
+    acc += lens[i];
+    if (acc >= want) { hit = children[i]; break; }
+  }
+  const paneRect = pane.getBoundingClientRect();
+  const r = hit.getBoundingClientRect();
+  const move = (r.top - paneRect.top) - 20;
+  scrollSyncUntil = Date.now() + 200;
+  pane.scrollTop = Math.max(0, pane.scrollTop + move);
+  return true;
+}
+
 function bindSplitScrollSync() {
   const editNode = el.editor;
   const previewNode = el.previewPane;
   if (!editNode || !previewNode) return;
+
+  for (const ev of ['keyup', 'click', 'mouseup']) {
+    editNode.addEventListener(ev, () => scheduleCursorFollow());
+  }
+  for (const ev of ['wheel', 'touchstart', 'pointerdown']) {
+    editNode.addEventListener(ev, () => { editorUserScrollAt = Date.now(); }, { passive: true });
+  }
 
   const link = (source, target, reverse) => {
     source.addEventListener('scroll', () => {
@@ -5797,8 +5948,12 @@ function bindSplitScrollSync() {
       // 反向（预览 → 编辑器）：只有用户亲手滚预览才算数，
       // 重绘后恢复锚点引起的 scroll 事件永远不该改写编辑器的滚动位置
       if (reverse && Date.now() - previewUserScrollAt > 1500) return;
+      // 正向（编辑器 → 预览）：同样只认用户亲手滚编辑器。textarea 为了让光标可见
+      // 会自己滚一下，镜头自动滚动也走这条，若按比例同步会把"跟随光标"的结果覆盖掉
+      if (!reverse && Date.now() - editorUserScrollAt > 1500) return;
       scrollSyncUntil = Date.now() + 60;
-      applyScrollRatio(target, scrollRatioOf(source));
+      if (reverse) applyScrollRatio(target, scrollRatioOf(source));
+      else applyTextRatioToPreview(scrollRatioOf(source));
     });
   };
   for (const ev of ['wheel', 'touchstart', 'pointerdown']) {
