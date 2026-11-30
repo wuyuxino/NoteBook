@@ -1640,8 +1640,10 @@ function renderPreview() {
   knownNotes = new Set();
   for (const n of state.notes) { knownNotes.add(n.id); knownNotes.add(noteBase(n.id)); }
   if (state.currentId) { knownNotes.add(state.currentId); knownNotes.add(noteBase(state.currentId)); }
-  // 重绘前先记住预览滚动比例；innerHTML 整体重建会让新内容重新布局，
-  // 若不按比例恢复，预览会被甩回顶部并触发反向联动，长文输入时表现为滚动条 / 画面抖动
+  // 重绘前记住"视口顶部第一个块的文本 + 偏移"，重绘后按这块把它对齐回去。
+  // 比例恢复在长文里误差会被 scrollHeight 放大（单次可偏出几百像素，看着像"跳到了某个标题"），
+  // 用文本锚定能钉住用户正在看的那一块；锚点失效时再退回比例。
+  const anchor = capturePreviewAnchor();
   const ratio = scrollRatioOf(el.previewPane);
   el.preview.innerHTML = mdToHtml(el.editor.value);
   scheduleMermaid();
@@ -1653,8 +1655,8 @@ function renderPreview() {
   // 恢复期间冻结联动，恢复动作本身触发的 scroll 事件不再回写编辑器
   scrollSyncUntil = Date.now() + 150;
   requestAnimationFrame(() => {
-    applyScrollRatio(el.previewPane, ratio);
-    scrollSyncUntil = Date.now() + 150;
+    if (!restorePreviewAnchor(anchor)) applyScrollRatio(el.previewPane, ratio);
+    scrollSyncUntil = Date.now() + 200;
   });
 }
 
@@ -5729,7 +5731,44 @@ function applyMode(mode) {
 /* ---------- 分屏滚动联动：编辑 / 预览按滚动比例双向跟随 ---------- */
 
 let scrollSyncUntil = 0;
-let lastEditAt = 0;   // 最近一次正文输入时间；打字后的一小段窗口内，预览滚动不反向拽编辑器
+let lastEditAt = 0;   // 最近一次正文输入时间；打字后的一小段窗口内不做任何滚动联动
+let previewUserScrollAt = 0;   // 用户手动滚预览的时间戳；只有这时候才允许反向拽编辑器
+
+const normText = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+
+/** 取预览视口顶部第一个可见块的文本指纹 + 相对视口顶的偏移 */
+function capturePreviewAnchor() {
+  const pane = el.previewPane;
+  if (!pane || !el.preview) return null;
+  const box = pane.getBoundingClientRect();
+  for (const node of el.preview.children) {
+    const rect = node.getBoundingClientRect();
+    if (rect.bottom <= box.top + 2) continue;          // 已完全在视口上方
+    const key = normText(node.textContent).slice(0, 30);
+    if (!key) continue;
+    return { key, offset: rect.top - box.top };
+  }
+  return null;
+}
+
+/** 重绘后按文本指纹把原来那块对齐回原位置；找不到返回 false 交给比例兜底 */
+function restorePreviewAnchor(anchor) {
+  if (!anchor || !anchor.key) return false;
+  const pane = el.previewPane;
+  if (!pane || !el.preview) return false;
+  let hit = null;
+  for (const node of el.preview.children) {
+    const t = normText(node.textContent);
+    if (!t) continue;
+    if (t.startsWith(anchor.key) || t.includes(anchor.key)) { hit = node; break; }
+  }
+  if (!hit) return false;
+  const box = pane.getBoundingClientRect();
+  const delta = (hit.getBoundingClientRect().top - box.top) - anchor.offset;
+  if (Math.abs(delta) < 1) return true;
+  pane.scrollTop = Math.max(0, pane.scrollTop + delta);
+  return true;
+}
 
 function scrollRatioOf(node) {
   const max = node.scrollHeight - node.clientHeight;
@@ -5752,12 +5791,19 @@ function bindSplitScrollSync() {
     source.addEventListener('scroll', () => {
       if (state.mode !== 'split') return;
       if (Date.now() < scrollSyncUntil) return;
-      // 反向（预览 → 编辑器）：刚打完字的窗口内跳过，避免预览重排回写编辑器把光标视野拽抖
-      if (reverse && target === editNode && Date.now() - lastEditAt < 300) return;
+      // 刚打完字的一段窗口内一律不联动：此时预览刚重排完，任何一侧的滚动事件都可能是
+      // 程序写 scrollTop 的余波，去同步会把正在编辑的那一屏拽走（长文尤甚）
+      if (Date.now() - lastEditAt < 320) return;
+      // 反向（预览 → 编辑器）：只有用户亲手滚预览才算数，
+      // 重绘后恢复锚点引起的 scroll 事件永远不该改写编辑器的滚动位置
+      if (reverse && Date.now() - previewUserScrollAt > 1500) return;
       scrollSyncUntil = Date.now() + 60;
       applyScrollRatio(target, scrollRatioOf(source));
     });
   };
+  for (const ev of ['wheel', 'touchstart', 'pointerdown']) {
+    previewNode.addEventListener(ev, () => { previewUserScrollAt = Date.now(); }, { passive: true });
+  }
   link(editNode, previewNode, false);
   link(previewNode, editNode, true);
 }
