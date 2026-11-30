@@ -1473,7 +1473,7 @@ details.fold[open] summary::before { transform: rotate(90deg); }
   opacity: 0;
   pointer-events: none;
   transition: opacity .18s, transform .18s;
-  z-index: 99;
+  z-index: 2400;      /* 提示要压在所有面板之上（含涂鸦板） */
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 .toast.error { border-color: var(--danger); color: var(--danger); }
@@ -3248,4 +3248,110 @@ body.sidebar-narrow .foot-actions .icon-btn { width: 22px; height: 22px; }
   .mode-switch button { padding: 4px 6px; }
   .export-btn { padding: 4px 8px; }
   .icon-btn { width: 22px; }
+}
+
+/* ===== 涂鸦板（随手画 + 导出 PNG，不落盘） ===== */
+.sketch {
+  position: fixed;
+  inset: 0;
+  z-index: 210;       /* 高于普通模态遮罩(90)与图片灯箱(200)，低于命令面板 */
+  display: flex;
+  flex-direction: column;
+  background: rgba(10, 10, 12, .72);
+  backdrop-filter: blur(3px);
+}
+.sketch-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.sketch-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sketch-group + .sketch-group { margin-left: auto; }
+.sketch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+}
+.sketch-btn:hover { color: var(--text); border-color: var(--text-faint); }
+.sketch-btn.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.sketch-text { padding: 0 10px; }
+.sketch-text.primary { color: var(--accent); border-color: var(--accent); }
+.sketch-size { width: 92px; accent-color: var(--accent); }
+.sketch-swatches { display: flex; gap: 4px; margin: 0 2px; }
+.swatch {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  background: var(--c);
+  cursor: pointer;
+}
+.swatch.on { border-color: var(--text); box-shadow: 0 0 0 2px var(--bg) inset; }
+.sketch-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.sketch-check input { accent-color: var(--accent); }
+.sketch-stage {
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  display: flex;
+}
+.sketch-stage canvas {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .35);
+  touch-action: none;
+  cursor: crosshair;
+}
+.sketch-hint {
+  padding: 6px 14px 10px;
+  font-size: 12px;
+  color: var(--text-faint);
+  text-align: center;
+}
+.sketch-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--border);
+}
+.sketch-text-input {
+  position: absolute;
+  z-index: 5;
+  min-width: 120px;
+  padding: 2px 6px;
+  border: 1px dashed var(--accent);
+  border-radius: 3px;
+  background: rgba(255, 255, 255, .92);
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  line-height: 1.25;
+  outline: none;
 }

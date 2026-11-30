@@ -7068,3 +7068,361 @@ document.addEventListener('keydown', (event) => {
 });
 
 init();
+
+/* ===== 涂鸦板：随手画一版，不落盘，只导出 PNG ===== */
+(function initSketch() {
+  const box = document.getElementById('sketch');
+  if (!box) return;
+  const canvas = document.getElementById('sketch-canvas');
+  const ctx = canvas.getContext('2d');
+  const sizeEl = document.getElementById('sketch-size');
+  const whiteEl = document.getElementById('sketch-white');
+  const openBtn = document.getElementById('btn-sketch');
+
+  let strokes = [];
+  let redoStack = [];
+  let drawing = null;
+  let tool = 'pen';
+  let color = '#1f2937';
+  let dpr = 1;
+  let cssW = 0;
+  let cssH = 0;
+
+  function prep(target, s, scale, eraserColor) {
+    target.setTransform(scale, 0, 0, scale, 0, 0);
+    if (s.tool === 'eraser') {
+      if (eraserColor) {
+        target.globalCompositeOperation = 'source-over';
+        target.strokeStyle = eraserColor;
+      } else {
+        target.globalCompositeOperation = 'destination-out';
+        target.strokeStyle = '#000';
+      }
+    } else {
+      target.globalCompositeOperation = 'source-over';
+      target.strokeStyle = s.color;
+    }
+    target.lineWidth = s.size;
+    target.lineCap = 'round';
+    target.lineJoin = 'round';
+  }
+
+  function drawStroke(target, s, scale, eraserColor) {
+    const pts = s.pts;
+    if (!pts || !pts.length) return;
+    if (s.type === 'text') {
+      target.setTransform(scale, 0, 0, scale, 0, 0);
+      target.globalCompositeOperation = 'source-over';
+      target.fillStyle = s.color;
+      target.font = s.size + 'px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+      target.textBaseline = 'top';
+      target.fillText(s.text, pts[0].x, pts[0].y);
+      return;
+    }
+    prep(target, s, scale, eraserColor);
+    const p0 = pts[0];
+    const p1 = pts.length > 1 ? pts[pts.length - 1] : null;
+    if (p1 && s.type === 'line') {
+      target.beginPath();
+      target.moveTo(p0.x, p0.y);
+      target.lineTo(p1.x, p1.y);
+      target.stroke();
+      return;
+    }
+    if (p1 && s.type === 'arrow') {
+      target.beginPath();
+      target.moveTo(p0.x, p0.y);
+      target.lineTo(p1.x, p1.y);
+      target.stroke();
+      const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+      const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      const head = Math.max(8, Math.min(26, len * 0.28));
+      const a1 = ang - Math.PI / 7;
+      const a2 = ang + Math.PI / 7;
+      target.beginPath();
+      target.moveTo(p1.x, p1.y);
+      target.lineTo(p1.x - head * Math.cos(a1), p1.y - head * Math.sin(a1));
+      target.moveTo(p1.x, p1.y);
+      target.lineTo(p1.x - head * Math.cos(a2), p1.y - head * Math.sin(a2));
+      target.stroke();
+      return;
+    }
+    if (p1 && s.type === 'rect') {
+      const x = Math.min(p0.x, p1.x);
+      const y = Math.min(p0.y, p1.y);
+      target.beginPath();
+      target.rect(x, y, Math.abs(p1.x - p0.x), Math.abs(p1.y - p0.y));
+      target.stroke();
+      return;
+    }
+    if (p1 && s.type === 'ellipse') {
+      target.beginPath();
+      target.ellipse(
+        (p0.x + p1.x) / 2, (p0.y + p1.y) / 2,
+        Math.max(0.5, Math.abs(p1.x - p0.x) / 2), Math.max(0.5, Math.abs(p1.y - p0.y) / 2),
+        0, 0, Math.PI * 2,
+      );
+      target.stroke();
+      return;
+    }
+    // 自由笔迹 / 橡皮
+    target.beginPath();
+    target.moveTo(p0.x, p0.y);
+    if (pts.length === 1) target.lineTo(p0.x + 0.01, p0.y);
+    for (let i = 1; i < pts.length; i += 1) target.lineTo(pts[i].x, pts[i].y);
+    target.stroke();
+  }
+
+  function redraw() {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    strokes.forEach((s) => drawStroke(ctx, s, dpr, null));
+  }
+
+  function syncSize() {
+    if (box.hidden) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 8 || rect.height < 8) return;
+    const nextDpr = Math.min(2, window.devicePixelRatio || 1);
+    cssW = Math.round(rect.width);
+    cssH = Math.round(rect.height);
+    dpr = nextDpr;
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    redraw();
+  }
+
+  function pos(ev) {
+    const rect = canvas.getBoundingClientRect();
+    return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+  }
+
+  canvas.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 && ev.pointerType !== 'touch') return;
+    ev.preventDefault();
+    if (tool === 'text') { askText(pos(ev)); return; }
+    try { canvas.setPointerCapture(ev.pointerId); } catch { /* 忽略 */ }
+    const type = tool === 'eraser' ? 'pen' : tool;
+    drawing = { type, tool, color, size: Number(sizeEl.value) || 3, pts: [pos(ev)] };
+    strokes.push(drawing);
+    redoStack.length = 0;
+    if (type === 'pen') redraw();
+  });
+
+  canvas.addEventListener('pointermove', (ev) => {
+    if (!drawing) return;
+    const p = pos(ev);
+    if (drawing.type === 'pen') {
+      const last = drawing.pts[drawing.pts.length - 1];
+      if (!last) return;
+      if (Math.hypot(p.x - last.x, p.y - last.y) < 1.2) return;
+      drawing.pts.push(p);
+      drawStroke(ctx, { tool: drawing.tool, type: 'pen', color: drawing.color, size: drawing.size, pts: [last, p] }, dpr, null);
+      return;
+    }
+    // 形状：拖动时整幅重画，让预览跟手
+    const p0 = drawing.pts[0];
+    let p1 = p;
+    if (ev.shiftKey && (drawing.type === 'line' || drawing.type === 'arrow')) {
+      const ang = Math.atan2(p.y - p0.y, p.x - p0.x);
+      const snap = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4);
+      const len = Math.hypot(p.x - p0.x, p.y - p0.y);
+      p1 = { x: p0.x + Math.cos(snap) * len, y: p0.y + Math.sin(snap) * len };
+    } else if (ev.shiftKey) {
+      const d = Math.min(Math.abs(p.x - p0.x), Math.abs(p.y - p0.y));
+      p1 = { x: p0.x + (p.x >= p0.x ? d : -d), y: p0.y + (p.y >= p0.y ? d : -d) };
+    }
+    drawing.pts[1] = p1;
+    redraw();
+  });
+
+  const endDraw = () => {
+    if (drawing && drawing.type !== 'pen') {
+      const p0 = drawing.pts[0];
+      const p1 = drawing.pts[1] || p0;
+      if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 3) {
+        strokes.pop();     // 只是点了一下，没拖出形状，别留个空对象
+        redraw();
+      }
+    }
+    drawing = null;
+  };
+  canvas.addEventListener('pointerup', endDraw);
+  canvas.addEventListener('pointercancel', endDraw);
+
+  /* ---- 文字：点一下弹输入框，回车落字 ---- */
+  let textInput = null;
+  function finishText(commit) {
+    if (!textInput) return;
+    const input = textInput.el;
+    const meta = textInput.meta;
+    textInput = null;
+    input.remove();
+    const value = input.value.trim();
+    if (!commit || !value) return;
+    strokes.push({ type: 'text', tool: 'text', color: meta.color, size: meta.size, text: value, pts: [{ x: meta.x, y: meta.y }] });
+    redoStack.length = 0;
+    redraw();
+  }
+
+  function askText(p) {
+    finishText(true);
+    const boxRect = box.getBoundingClientRect();
+    const cRect = canvas.getBoundingClientRect();
+    const size = 10 + (Number(sizeEl.value) || 3) * 2;
+    const input = document.createElement('input');
+    input.className = 'sketch-text-input';
+    input.type = 'text';
+    input.style.left = (cRect.left - boxRect.left + p.x) + 'px';
+    input.style.top = (cRect.top - boxRect.top + p.y) + 'px';
+    input.style.fontSize = size + 'px';
+    input.style.color = color;
+    box.appendChild(input);
+    textInput = { el: input, meta: { x: p.x, y: p.y, color, size } };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); finishText(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finishText(false); }
+    });
+    input.addEventListener('blur', () => finishText(true));
+    requestAnimationFrame(() => input.focus());
+  }
+
+  function undo() {
+    if (!strokes.length) { toast('没有可撤销的笔迹'); return; }
+    redoStack.push(strokes.pop());
+    redraw();
+  }
+  function redo() {
+    if (!redoStack.length) { toast('没有可重做的笔迹'); return; }
+    strokes.push(redoStack.pop());
+    redraw();
+  }
+
+  let clearArmedAt = 0;
+  document.getElementById('sketch-undo').addEventListener('click', undo);
+  document.getElementById('sketch-redo').addEventListener('click', redo);
+  document.getElementById('sketch-clear').addEventListener('click', () => {
+    if (!strokes.length) { toast('画布已经是空的'); return; }
+    if (performance.now() - clearArmedAt > 2500) {
+      clearArmedAt = performance.now();
+      toast('再点一次「清空」确认清掉整幅');
+      return;
+    }
+    clearArmedAt = 0;
+    strokes = [];
+    redoStack = [];
+    redraw();
+    toast('已清空');
+  });
+
+  document.querySelectorAll('.sketch-btn[data-tool]').forEach((b) => {
+    b.addEventListener('click', () => {
+      tool = b.dataset.tool;
+      document.querySelectorAll('.sketch-btn[data-tool]').forEach((x) => x.classList.toggle('on', x === b));
+    });
+  });
+
+  document.querySelectorAll('.swatch').forEach((b) => {
+    b.addEventListener('click', () => {
+      color = b.dataset.color;
+      document.querySelectorAll('.swatch').forEach((x) => x.classList.toggle('on', x === b));
+    });
+  });
+
+  function stamp() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
+  }
+
+  function exportBlob() {
+    const scale = 2;
+    const out = document.createElement('canvas');
+    out.width = Math.max(1, Math.round(cssW * scale));
+    out.height = Math.max(1, Math.round(cssH * scale));
+    const octx = out.getContext('2d');
+    const white = whiteEl.checked;
+    if (white) { octx.fillStyle = '#fff'; octx.fillRect(0, 0, out.width, out.height); }
+    strokes.forEach((s) => drawStroke(octx, s, scale, white ? '#fff' : null));
+    return new Promise((res) => out.toBlob((b) => res(b), 'image/png'));
+  }
+
+  document.getElementById('sketch-export').addEventListener('click', async () => {
+    if (!strokes.length) { toast('画布还是空的，先画点什么'); return; }
+    const blob = await exportBlob();
+    if (!blob) { toast('导出失败：浏览器没给出图片数据', true); return; }
+    const name = '涂鸦-' + stamp() + '.png';
+    // 能弹保存对话框就先弹，用户能看见存哪儿；不支持再退回普通下载
+    if (typeof window.showSaveFilePicker === 'function') {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: name,
+          types: [{ description: 'PNG 图片', accept: { 'image/png': ['.png'] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        toast('已保存（' + Math.round(cssW * 2) + '×' + Math.round(cssH * 2) + '）');
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;   // 用户点了取消
+        // 其它错误（比如容器里禁用了）继续走下载
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast('已导出 PNG（' + Math.round(cssW * 2) + '×' + Math.round(cssH * 2) + '）');
+  });
+
+  document.getElementById('sketch-copy').addEventListener('click', async () => {
+    if (!strokes.length) { toast('画布还是空的，先画点什么'); return; }
+    try {
+      if (!navigator.clipboard || !window.ClipboardItem) throw new Error('unsupported');
+      const blob = await exportBlob();
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      toast('已复制到剪贴板，可直接粘贴');
+    } catch {
+      toast('这个环境不允许直接写剪贴板，请用「导出 PNG」', true);
+    }
+  });
+
+  function openSketch() {
+    box.hidden = false;
+    syncSize();
+    requestAnimationFrame(syncSize);
+  }
+  function closeSketch() {
+    finishText(true);
+    if (drawing) drawing = null;
+    box.hidden = true;
+  }
+  openBtn.addEventListener('click', openSketch);
+  document.getElementById('sketch-close').addEventListener('click', closeSketch);
+  window.addEventListener('resize', () => { if (!box.hidden) syncSize(); });
+
+  // 画板打开时，键盘归画板管：Esc 关闭、Ctrl+Z/Y 撤销重做，别让编辑器抢走
+  window.addEventListener('keydown', (ev) => {
+    if (box.hidden) return;
+    const ctrl = ev.ctrlKey || ev.metaKey;
+    const key = String(ev.key || '').toLowerCase();
+    if (key === 'escape') {
+      if (textInput) return;     // 正在写字，Esc 交给输入框自己取消
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeSketch();
+      return;
+    }
+    if (ctrl && (key === 'z' || key === 'y')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (key === 'y' || (key === 'z' && ev.shiftKey)) redo();
+      else undo();
+    }
+  }, true);
+})();

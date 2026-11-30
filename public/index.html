@@ -189,6 +189,11 @@
               <path d="M8 6L4 12l4 6M16 6l4 6-4 6M13.5 4.5l-3 15"/>
             </svg>
           </button>
+          <button id="btn-sketch" class="icon-btn" title="涂鸦板：随手画，导出 PNG（不存文件）">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 20l3.5-1 10-10 2.5 2.5-10 10L4 20zM16 4l4 4"/>
+            </svg>
+          </button>
           <button id="btn-delete" class="icon-btn danger" title="删除笔记">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
               <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6"/>
@@ -338,6 +343,58 @@
 <div id="lightbox" class="lightbox" hidden>
   <div class="lightbox-hint">滚轮缩放 · 拖动平移 · 点空白或按 Esc 关闭</div>
   <img id="lightbox-img" alt="">
+</div>
+
+<div id="sketch" class="sketch" hidden>
+  <div class="sketch-bar">
+    <div class="sketch-group">
+      <button type="button" class="sketch-btn on" data-tool="pen" title="画笔">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l3.5-1 10-10 2.5 2.5-10 10L4 20zM16 4l4 4"/></svg>
+      </button>
+      <button type="button" class="sketch-btn" data-tool="eraser" title="橡皮">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15l7-7 6 6-7 7H6l-2-2zM11 8l5-5 6 6-3 3"/></svg>
+      </button>
+      <span class="sketch-sep"></span>
+      <button type="button" class="sketch-btn" data-tool="line" title="直线（按住 Shift 吸附 45°）">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 20L20 4"/></svg>
+      </button>
+      <button type="button" class="sketch-btn" data-tool="arrow" title="箭头">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20L19 5M12 5h7v7"/></svg>
+      </button>
+      <button type="button" class="sketch-btn" data-tool="rect" title="矩形（按住 Shift 变正方形）">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4" y="6" width="16" height="12" rx="1"/></svg>
+      </button>
+      <button type="button" class="sketch-btn" data-tool="ellipse" title="圆 / 椭圆（按住 Shift 变正圆）">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="12" cy="12" rx="8" ry="6.5"/></svg>
+      </button>
+      <button type="button" class="sketch-btn" data-tool="text" title="文字：点一下画布输入，回车落字">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 6h14M12 6v13M9 19h6"/></svg>
+      </button>
+      <input id="sketch-size" class="sketch-size" type="range" min="1" max="36" step="1" value="3" title="笔迹粗细">
+      <div class="sketch-swatches">
+        <button type="button" class="swatch on" data-color="#1f2937" style="--c:#1f2937" title="墨黑"></button>
+        <button type="button" class="swatch" data-color="#e5484d" style="--c:#e5484d" title="红"></button>
+        <button type="button" class="swatch" data-color="#2f8ef4" style="--c:#2f8ef4" title="蓝"></button>
+        <button type="button" class="swatch" data-color="#12a150" style="--c:#12a150" title="绿"></button>
+        <button type="button" class="swatch" data-color="#f5a623" style="--c:#f5a623" title="橙"></button>
+      </div>
+      <button type="button" id="sketch-undo" class="sketch-btn" title="撤销 (Ctrl+Z)">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5 3 10l5 5M3 10h11a5 5 0 0 1 0 10h-2"/></svg>
+      </button>
+      <button type="button" id="sketch-redo" class="sketch-btn" title="重做 (Ctrl+Y)">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 5l5 5-5 5M21 10H10a5 5 0 0 0 0 10h2"/></svg>
+      </button>
+      <button type="button" id="sketch-clear" class="sketch-btn sketch-text" title="清空画布">清空</button>
+    </div>
+    <div class="sketch-group">
+      <label class="sketch-check"><input id="sketch-white" type="checkbox" checked> 白底</label>
+      <button type="button" id="sketch-export" class="sketch-btn sketch-text primary">导出 PNG</button>
+      <button type="button" id="sketch-copy" class="sketch-btn sketch-text">复制</button>
+      <button type="button" id="sketch-close" class="sketch-btn sketch-text">关闭</button>
+    </div>
+  </div>
+  <div class="sketch-stage"><canvas id="sketch-canvas"></canvas></div>
+  <div class="sketch-hint">按住鼠标左键随手画 · <kbd>Esc</kbd> 关闭 · 内容不保存，导出图片带走</div>
 </div>
 
 <div id="toast" class="toast" hidden></div>
