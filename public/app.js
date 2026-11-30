@@ -816,7 +816,7 @@ function parseBlocks(lines, knownDates) {
     const text = cur.text;
 
     // ---- 代码块 ----
-    const fence = text.match(/^\s*```(\S*)\s*$/);
+    const fence = text.match(/^\s*```\s*(\S*)\s*$/);
     if (fence) {
       closeList();
       const lang = fence[1] || '';
@@ -1576,11 +1576,12 @@ function ensureMermaidInit() {
   return true;
 }
 
+/** 只画还没画过的图。已渲染的节点由 patchPreview 保留，重跑会让整张 SVG 闪一下 */
 function renderMermaidInPreview() {
-  const nodes = Array.from(el.preview.querySelectorAll('.mermaid'));
+  const nodes = Array.from(el.preview.querySelectorAll('.mermaid'))
+    .filter((n) => !n.getAttribute('data-processed'));
   if (!nodes.length) return;
   if (!ensureMermaidInit()) return;
-  nodes.forEach((n) => n.removeAttribute('data-processed'));
   try {
     window.mermaid.run({ nodes }).catch(() => {});
   } catch { /* 渲染失败时保留源码 */ }
@@ -1593,24 +1594,78 @@ function scheduleMermaid() {
   mermaidTimer = setTimeout(renderMermaidInPreview, 140);
 }
 
-/** 单个 HTML 沙箱 iframe：按内部内容高度回写，避免出现大片空白或内部滚动条 */
+/** 记录已回写的高度，避免每轮把同一个值重复写进 style */
+const fittedFrames = new WeakMap();
+
+function setFrameHeight(frame, target) {
+  const prev = fittedFrames.get(frame);
+  if (prev === target) return;
+  if (Math.abs(Math.round(frame.getBoundingClientRect().height) - target) <= 1) { fittedFrames.set(frame, target); return; }
+  fittedFrames.set(frame, target);
+  frame.style.height = target + 'px';
+}
+
+/** 单个 HTML 沙箱 iframe：按内部内容高度回写，避免出现大片空白或内部滚动条。
+ *  注意两个坑：
+ *  1) 内容若是单一带 viewBox 的 SVG（width:100%），它的高度本来就由容器决定，
+ *     直接读 scrollHeight 会读到"容器高度"，再 height = h + 4 就成了每轮 +4 的无限拉长；
+ *     这类内容按 viewBox 宽高比 + 实际宽度算高度。
+ *  2) 其它 height:100% / 100vh 内容同理，量出的高度≈容器高度时一律不再往上加。 */
 function fitHtmlFrame(frame) {
   const doc = frame.contentDocument;
   if (!doc) return;
-  const h = Math.max(
+  const measure = () => Math.max(
     doc.body ? doc.body.scrollHeight : 0,
     doc.documentElement ? doc.documentElement.scrollHeight : 0,
   );
-  if (h > 0) frame.style.height = (h + 4) + 'px';
+
+  const svg = doc.querySelector('svg[viewBox]');
+  const width = Math.round(frame.clientWidth);
+  if (svg && width > 0) {
+    const vb = String(svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    if (vb.length === 4 && vb[2] > 0 && vb[3] > 0) {
+      let padX = 24, padY = 24;
+      if (doc.body) {
+        const cs = getComputedStyle(doc.body);
+        padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+        padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      }
+      const avail = Math.max(80, width - padX);
+      const target = Math.round(avail * vb[3] / vb[2]) + Math.round(padY) + 2;
+      setFrameHeight(frame, target);
+      return;
+    }
+  }
+
+  // 量之前先把框压到 0 高：iframe 的视口高度会撑高 body.scrollHeight，
+  // 不压平就永远只能读到"当前高度"，既没法收缩也没法判断真实内容高
+  const keep = frame.style.height;
+  frame.style.height = '0px';
+  const h = measure();
+  if (h <= 8) {
+    // 内容按 100% / 100vh 撑满，0 高度下量不到东西：给个基准高度，且此后不再增长
+    frame.style.height = keep || '300px';
+    if (!keep) fittedFrames.set(frame, 300);
+    return;
+  }
+  setFrameHeight(frame, h + 4);
 }
 
-/** 给预览里所有 HTML iframe 挂高度自适应；已加载的直接量，未加载的等 load 后再量；load 后延迟复量一次，兜住图片 / 字体异步回流 */
+// 已挂过监听 / 已标记过的节点用 WeakSet 记，不写进 DOM 属性：
+// 任何写进 DOM 的标记都会进 outerHTML，让 nodeSig 永远对不上，从而整段重建
+const hookedFrames = new WeakSet();
+const hookedFolds = new WeakSet();
+
+/** 给预览里所有 HTML iframe 挂高度自适应；已挂过的只重量一次高度，不重建 iframe */
 function setupHtmlFrames() {
   Array.from(el.preview.querySelectorAll('.html-frame')).forEach((frame) => {
-    frame.addEventListener('load', () => {
-      fitHtmlFrame(frame);
-      setTimeout(() => fitHtmlFrame(frame), 200);
-    }, { once: true });
+    if (!hookedFrames.has(frame)) {
+      hookedFrames.add(frame);
+      frame.addEventListener('load', () => {
+        fitHtmlFrame(frame);
+        setTimeout(() => fitHtmlFrame(frame), 200);
+      }, { once: true });
+    }
     fitHtmlFrame(frame);
   });
 }
@@ -1618,6 +1673,8 @@ function setupHtmlFrames() {
 /** 折叠标题文字：单独挂编辑入口，阻止冒泡到 summary，避免抢走原生展开 / 收起 */
 function setupFoldTitleHooks() {
   Array.from(el.preview.querySelectorAll('.fold-title-text')).forEach((span) => {
+    if (hookedFolds.has(span)) return;
+    hookedFolds.add(span);
     span.addEventListener('click', (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -1635,7 +1692,57 @@ function markBlockImages() {
   }
 }
 
-function renderPreview() {
+/** 块签名：长度 + 首尾片段，够判"这块没变"，又不用比对整段 outerHTML。
+ *  html / mermaid 块用源码签名 —— 它们的 DOM 里带运行时状态（iframe 高度、渲染出的 SVG、
+ *  源码/预览切换的 hidden），拿 outerHTML 比会永远对不上，导致每次输入都重建、iframe 重载闪烁。 */
+function nodeSig(node) {
+  const cls = node.classList;
+  if (cls && (cls.contains('html-block') || cls.contains('mermaid-block'))) {
+    const src = node.querySelector('.html-src code, .mermaid-src');
+    if (src) {
+      const t = src.textContent || '';
+      return `src|${t.length}|${t}`;
+    }
+  }
+  let s = node.outerHTML || '';
+  s = s.replace(/ style="height:[^"]*"/g, '');          // iframe 量出来的高度
+  s = s.replace(/ data-processed="[^"]*"/g, '');        // mermaid 渲染标记
+  return s.length + '|' + s.slice(0, 96) + '|' + s.slice(-96);
+}
+
+/** 按块增量更新预览：只重建真正变了的块，其余节点原地保留。
+ *  全量 innerHTML 重建会让 html iframe 重新加载、图片重新解码、表格重新排版，
+ *  连续输入时右侧就会一直闪。 */
+function patchPreview(nextHtml) {
+  // 图片段落的 img-block 是渲染后补加的 class，会写进 outerHTML；比对前先摘掉，
+  // 否则每段带图的段落每次都被判成"变了"，图也跟着重新解码闪一下
+  el.preview.querySelectorAll('img.img-block').forEach((img) => img.classList.remove('img-block'));
+  const oldNodes = Array.from(el.preview.children);
+  const tpl = document.createElement('template');
+  tpl.innerHTML = nextHtml;
+  const nextNodes = Array.from(tpl.content.children);
+
+  // 先吃掉相同的前缀，再吃相同的后缀，只重建中间那段
+  let p = 0;
+  const minLen = Math.min(oldNodes.length, nextNodes.length);
+  while (p < minLen && nodeSig(oldNodes[p]) === nodeSig(nextNodes[p])) p += 1;
+  if (p === oldNodes.length && p === nextNodes.length) return;   // 整篇没变
+
+  let s = 0;
+  while (s < oldNodes.length - p && s < nextNodes.length - p
+    && nodeSig(oldNodes[oldNodes.length - 1 - s]) === nodeSig(nextNodes[nextNodes.length - 1 - s])) {
+    s += 1;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (let i = p; i < nextNodes.length - s; i += 1) frag.appendChild(nextNodes[i]);
+  const anchorNode = oldNodes[p] || null;
+  if (anchorNode) el.preview.insertBefore(frag, anchorNode);
+  else el.preview.appendChild(frag);
+  for (let i = p; i < oldNodes.length - s; i += 1) oldNodes[i].remove();
+}
+
+function renderPreview(full = false) {
   if (blockEditState || cellEditState || inlineEditState) return;   // 正在就地编辑时不要重绘，否则编辑框会被冲掉
   knownNotes = new Set();
   for (const n of state.notes) { knownNotes.add(n.id); knownNotes.add(noteBase(n.id)); }
@@ -1645,7 +1752,13 @@ function renderPreview() {
   // 用文本锚定能钉住用户正在看的那一块；锚点失效时再退回比例。
   const anchor = capturePreviewAnchor();
   const ratio = scrollRatioOf(el.previewPane);
-  el.preview.innerHTML = mdToHtml(el.editor.value);
+  const html = mdToHtml(el.editor.value);
+  if (full || searchQuery) {
+    // 换笔记、换主题、搜索高亮时 DOM 里带额外状态，签名不可比，走整篇重建
+    el.preview.innerHTML = html;
+  } else {
+    patchPreview(html);
+  }
   scheduleMermaid();
   setupHtmlFrames();
   setupFoldTitleHooks();
@@ -1782,7 +1895,7 @@ async function openNote(id, { focus = false } = {}) {
   expandTo(state.selectedFolder);
 
   showWorkspace(true);
-  renderPreview();
+  renderPreview(true);   // 换笔记：整篇重建，别让上一篇的节点被复用到新正文里
   updateWordCount();
   renderList();
   // 打开新笔记两侧回到顶部，避免上一篇的滚动位置残留
@@ -2388,7 +2501,7 @@ async function reloadCurrentFromDisk() {
     el.editor.value = data.content;
     state.fileStat = { mtime: data.mtime };
     el.savedAt.textContent = fmtTime(data.mtime);
-    renderPreview();
+    renderPreview(true);   // 整篇换内容，走全量
     updateWordCount();
     setStatus('已加载磁盘版本', 'ok');
     toast('已重新加载磁盘上的版本');
@@ -4051,7 +4164,7 @@ ${body}
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
-  if (mermaidReset) renderPreview();
+  if (mermaidReset) renderPreview(true);
   toast('已导出 HTML');
 }
 
@@ -5499,7 +5612,7 @@ el.exportMenu.addEventListener('click', (event) => {
   } else if (btn.dataset.export === 'backup') {
     downloadBackup();
   } else {
-    renderPreview();
+    renderPreview(true);
     setTimeout(() => window.print(), 80);
   }
 });
@@ -5653,7 +5766,10 @@ initResizer(
     if (!rect.width) return;
     splitPct = applySplitRatio(((ev.clientX - rect.left) / rect.width) * 100);
   },
-  () => savePref(LS.splitRatio, splitPct),
+  () => {
+    savePref(LS.splitRatio, splitPct);
+    if (typeof setupHtmlFrames === 'function') setupHtmlFrames();   // 分屏比例定下来后重算 HTML 块高度
+  },
 );
 
 el.sidebarDrag.addEventListener('dblclick', () => {
@@ -5669,6 +5785,7 @@ el.splitDrag.addEventListener('dblclick', () => {
 window.addEventListener('resize', () => {
   sidebarW = applySidebarWidth(sidebarW);
   syncInsertScrollHint();
+  if (typeof setupHtmlFrames === 'function') setupHtmlFrames();   // 宽度变了，按 viewBox 算的 HTML 块高度要重算
 });
 
 /* 顶栏插入组：能横向滚动时给两侧加渐隐，滚到端点就去掉那一端 */
@@ -5711,7 +5828,7 @@ function applyTheme(theme) {
   // 流程图是用主题色画成 SVG 的，换主题要重画一次
   if (state.currentId) {
     window.mermaidReady = false;
-    renderPreview();
+    renderPreview(true);   // 换主题：整篇重画，旧的 SVG 节点不能复用
   }
 }
 
