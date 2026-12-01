@@ -5781,6 +5781,197 @@ if (el.btnTemplates) el.btnTemplates.addEventListener('click', () => toggleDrawe
 if (el.btnRelated) el.btnRelated.addEventListener('click', () => toggleDrawer('related'));
 if (el.btnGraph) el.btnGraph.addEventListener('click', () => toggleDrawer('graph'));
 if (el.btnEmoji) el.btnEmoji.addEventListener('click', () => toggleDrawer('emoji'));
+
+/* ================================================================
+ *  计算器：纯本地四则运算（加减乘除 + 括号 + 一元负号）
+ *  不 eval、不联网，算式只活在这个小面板里，不会写进笔记
+ * ================================================================ */
+(function initCalc() {
+  const pop = document.getElementById('calc-pop');
+  const btn = document.getElementById('btn-calc');
+  const screen = document.getElementById('calc-screen');
+  const result = document.getElementById('calc-result');
+  const closeBtn = document.getElementById('calc-close');
+  if (!pop || !btn || !screen || !result || !closeBtn) return;
+
+  // 递归下降：加减 → 乘除 → 括号 / 一元正负 → 数字
+  function evaluate(raw) {
+    const s = String(raw || '')
+      .replace(/[×＊]/g, '*').replace(/[÷∕]/g, '/').replace(/[−–—]/g, '-')
+      .replace(/\s+/g, '');
+    if (!s) return { ok: false, empty: true };
+    let i = 0;
+    const fail = (msg) => { throw new Error(msg); };
+    function primary() {
+      const c = s[i];
+      if (c === '+') { i += 1; return primary(); }
+      if (c === '-') { i += 1; return -primary(); }
+      if (c === '(') {
+        i += 1;
+        const v = addSub();
+        if (s[i] !== ')') fail('括号没闭合');
+        i += 1;
+        return v;
+      }
+      const m = /^(?:\d+(?:\.\d*)?|\.\d+)/.exec(s.slice(i));
+      if (!m) fail('这里应该是个数字');
+      i += m[0].length;
+      return parseFloat(m[0]);
+    }
+    function mulDiv() {
+      let v = primary();
+      while (s[i] === '*' || s[i] === '/') {
+        const op = s[i];
+        i += 1;
+        const r = primary();
+        if (op === '/') {
+          if (r === 0) fail('不能除以 0');
+          v /= r;
+        } else {
+          v *= r;
+        }
+      }
+      return v;
+    }
+    function addSub() {
+      let v = mulDiv();
+      while (s[i] === '+' || s[i] === '-') {
+        const op = s[i];
+        i += 1;
+        const r = mulDiv();
+        v = op === '+' ? v + r : v - r;
+      }
+      return v;
+    }
+    try {
+      const v = addSub();
+      if (i < s.length) return { ok: false, error: '有多余符号' };
+      if (!Number.isFinite(v)) return { ok: false, error: '结果超出范围' };
+      return { ok: true, value: v };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
+  // 收掉浮点尾巴：1.1 + 2.2 显示 3.3，而不是 3.3000000000000003
+  function fmt(v) {
+    const n = Number(v.toPrecision(12));
+    return String(n);
+  }
+
+  let lastValue = null;   // 最近一次算出的数，给复制 / 插入用
+
+  function refresh() {
+    const r = evaluate(screen.value);
+    lastValue = null;
+    if (r.empty) {
+      result.textContent = '';
+      result.className = 'calc-result';
+      return;
+    }
+    if (r.ok) {
+      lastValue = r.value;
+      result.textContent = '= ' + fmt(r.value);
+      result.className = 'calc-result ok';
+    } else {
+      result.textContent = r.error;
+      result.className = 'calc-result error';
+    }
+  }
+
+  function insertKey(k) {
+    const value = screen.value;
+    const a = screen.selectionStart == null ? value.length : screen.selectionStart;
+    const b = screen.selectionEnd == null ? a : screen.selectionEnd;
+    screen.value = value.slice(0, a) + k + value.slice(b);
+    const pos = a + k.length;
+    screen.setSelectionRange(pos, pos);
+    refresh();
+  }
+
+  function backspace() {
+    const value = screen.value;
+    const a = screen.selectionStart == null ? value.length : screen.selectionStart;
+    const b = screen.selectionEnd == null ? a : screen.selectionEnd;
+    if (a !== b) {
+      screen.value = value.slice(0, a) + value.slice(b);
+      screen.setSelectionRange(a, a);
+    } else if (a > 0) {
+      screen.value = value.slice(0, a - 1) + value.slice(a);
+      screen.setSelectionRange(a - 1, a - 1);
+    }
+    refresh();
+  }
+
+  // 按 = 把算式换成一个数，方便接着往下算
+  function commit() {
+    const r = evaluate(screen.value);
+    if (!r.ok) { refresh(); return; }
+    screen.value = fmt(r.value);
+    screen.setSelectionRange(screen.value.length, screen.value.length);
+    refresh();
+  }
+
+  function openCalc() {
+    pop.hidden = false;
+    btn.classList.add('active');
+    screen.focus();
+    screen.select();
+  }
+  function closeCalc() {
+    pop.hidden = true;
+    btn.classList.remove('active');
+  }
+
+  btn.addEventListener('click', () => (pop.hidden ? openCalc() : closeCalc()));
+  closeBtn.addEventListener('click', closeCalc);
+  screen.addEventListener('input', refresh);
+  screen.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); commit(); }
+    else if (event.key === 'Escape') { event.preventDefault(); closeCalc(); }
+  });
+  for (const key of pop.querySelectorAll('.calc-key')) {
+    key.addEventListener('click', () => {
+      const k = key.dataset.k;
+      if (k === 'C') { screen.value = ''; refresh(); }
+      else if (k === 'B') backspace();
+      else if (k === '=') commit();
+      else insertKey(k);
+      screen.focus();
+    });
+  }
+
+  document.getElementById('calc-copy').addEventListener('click', async () => {
+    const text = lastValue != null ? fmt(lastValue) : screen.value.trim();
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(`已复制 ${text}`);
+    } catch {
+      toast('复制失败，请手动选中屏幕里的内容', true);
+    }
+  });
+
+  document.getElementById('calc-insert').addEventListener('click', () => {
+    const text = lastValue != null ? fmt(lastValue) : screen.value.trim();
+    if (!text) { toast('还没有可插入的结果', true); return; }
+    if (!state.currentId) { toast('先打开一篇笔记再插入', true); return; }
+    const value = el.editor.value;
+    const pos = el.editor.selectionStart == null ? value.length : el.editor.selectionStart;
+    applyText(value.slice(0, pos) + text + value.slice(pos), pos + text.length);
+    el.editor.focus();
+    toast(`已插入 ${text}`);
+  });
+
+  document.addEventListener('click', (event) => {
+    if (pop.hidden) return;
+    if (event.target.closest('#calc-pop') || event.target.closest('#btn-calc')) return;
+    closeCalc();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !pop.hidden) closeCalc();
+  });
+})();
 el.btnActivity.addEventListener('click', () => toggleDrawer('activity'));
 el.drawerClose.addEventListener('click', closeDrawer);
 

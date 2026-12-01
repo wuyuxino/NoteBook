@@ -118,6 +118,16 @@
             <circle cx="12" cy="12" r="9"/><path d="M8.3 14.3s1.1 1.7 3.7 1.7 3.7-1.7 3.7-1.7"/><circle cx="9" cy="9.5" r=".7" fill="currentColor"/><circle cx="15" cy="9.5" r=".7" fill="currentColor"/>
           </svg>
         </button>
+        <button id="btn-calc" class="icon-btn" title="计算器（加减乘除 / 括号）">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <rect x="4.5" y="2.8" width="15" height="18.4" rx="2.3"/>
+            <rect x="7" y="5.6" width="10" height="3.2" rx="1"/>
+            <circle cx="7.9" cy="12.4" r=".95"/><circle cx="12" cy="12.4" r=".95"/><circle cx="16.1" cy="12.4" r=".95"/>
+            <circle cx="7.9" cy="15.8" r=".95"/><circle cx="12" cy="15.8" r=".95"/><circle cx="16.1" cy="15.8" r=".95"/>
+            <circle cx="7.9" cy="19.2" r=".95"/><circle cx="16.1" cy="19.2" r=".95"/>
+            <path d="M11.3 19.2h1.4"/>
+          </svg>
+        </button>
         <button id="btn-trash" class="icon-btn" title="回收站">♻</button>
         <button id="btn-theme" class="icon-btn" title="切换主题（深 / 浅 / 暖纸）">◐</button>
       </div>
@@ -403,6 +413,41 @@
 </div>
 
 <div id="toast" class="toast" hidden></div>
+
+<div id="calc-pop" class="calc-pop" hidden>
+  <div class="calc-head">
+    <span class="calc-title">计算器</span>
+    <button type="button" id="calc-close" class="calc-close" title="关闭">×</button>
+  </div>
+  <input id="calc-screen" class="calc-screen" spellcheck="false" autocomplete="off" placeholder="0" title="可以直接键盘输入，回车求值">
+  <div id="calc-result" class="calc-result"></div>
+  <div class="calc-keys">
+    <button type="button" class="calc-key" data-k="C">C</button>
+    <button type="button" class="calc-key" data-k="B">⌫</button>
+    <button type="button" class="calc-key" data-k="(">(</button>
+    <button type="button" class="calc-key" data-k=")">)</button>
+    <button type="button" class="calc-key" data-k="7">7</button>
+    <button type="button" class="calc-key" data-k="8">8</button>
+    <button type="button" class="calc-key" data-k="9">9</button>
+    <button type="button" class="calc-key op" data-k="÷">÷</button>
+    <button type="button" class="calc-key" data-k="4">4</button>
+    <button type="button" class="calc-key" data-k="5">5</button>
+    <button type="button" class="calc-key" data-k="6">6</button>
+    <button type="button" class="calc-key op" data-k="×">×</button>
+    <button type="button" class="calc-key" data-k="1">1</button>
+    <button type="button" class="calc-key" data-k="2">2</button>
+    <button type="button" class="calc-key" data-k="3">3</button>
+    <button type="button" class="calc-key op" data-k="−">−</button>
+    <button type="button" class="calc-key" data-k="0">0</button>
+    <button type="button" class="calc-key" data-k=".">.</button>
+    <button type="button" class="calc-key eq" data-k="=">=</button>
+    <button type="button" class="calc-key op" data-k="+">+</button>
+  </div>
+  <div class="calc-foot">
+    <button type="button" id="calc-copy" class="calc-mini">复制结果</button>
+    <button type="button" id="calc-insert" class="calc-mini primary">插入到笔记</button>
+  </div>
+</div>
 
 <script src="/vendor/highlight.min.js" defer></script>
 <script src="/vendor/hljs-extra.min.js" defer></script>
