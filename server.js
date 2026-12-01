@@ -1851,24 +1851,49 @@ async function handleApi(req, res, url) {
  *  静态资源
  * ------------------------------------------------------------------ */
 
-async function serveStatic(res, pathname) {
+async function serveStatic(req, res, pathname) {
   const decoded = decodeURIComponent(pathname);
   const isAsset = decoded.startsWith('/assets/');
-  const base = isAsset ? ASSETS_DIR : PUBLIC_DIR;
+  const baseDir = isAsset ? ASSETS_DIR : PUBLIC_DIR;
   const rel = isAsset
     ? decoded.slice('/assets/'.length)
     : (decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, ''));
-  const file = path.join(base, rel);
-  if (!file.startsWith(base)) {
+  const file = path.join(baseDir, rel);
+  if (!file.startsWith(baseDir)) {
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('forbidden');
   }
   try {
     const data = await fsp.readFile(file);
-    res.writeHead(200, {
-      'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+    const size = data.length;
+    const mime = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const hdrs = {
+      'Content-Type': mime,
       'Cache-Control': isAsset ? 'max-age=86400' : 'no-store',
-    });
+      'Accept-Ranges': 'bytes',
+    };
+    // Range 支持：浏览器内置 PDF 阅读器必须靠它分块加载，
+    // 否则会拿 200 全量重试，在 iframe 里表现为反复重新加载
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || '').trim());
+    if (m && (m[1] || m[2])) {
+      let start;
+      let end;
+      if (m[1]) {
+        start = Number(m[1]);
+        end = m[2] ? Number(m[2]) : size - 1;
+      } else {
+        start = Math.max(0, size - Number(m[2]));
+        end = size - 1;
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) {
+        res.writeHead(416, { ...hdrs, 'Content-Range': `bytes */${size}`, 'Content-Length': 0 });
+        return res.end();
+      }
+      if (end > size - 1) end = size - 1;
+      res.writeHead(206, { ...hdrs, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
+      return res.end(data.subarray(start, end + 1));
+    }
+    res.writeHead(200, { ...hdrs, 'Content-Length': size });
     res.end(data);
   } catch {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -1929,7 +1954,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
   try {
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
-    return await serveStatic(res, url.pathname);
+    return await serveStatic(req, res, url.pathname);
   } catch (err) {
     if (!res.headersSent) {
       sendJson(res, err.status || 500, { error: err.message || '服务异常' });

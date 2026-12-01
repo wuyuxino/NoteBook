@@ -342,8 +342,14 @@ function mediaCardHtml(kind, name, src) {
     return `<audio class="media-audio" controls preload="metadata" src="${href}"></audio>`;
   }
   if (kind === 'pdf') {
-    return `<div class="pdf-card"><iframe class="pdf-frame" src="${href}" loading="lazy" title="${escapeHtml(label)}"></iframe>`
-      + `<div class="pdf-foot"><a href="${href}" target="_blank" rel="noopener">${escapeHtml(label)}</a> · 新窗口打开</div></div>`;
+    // 不再用 iframe 内嵌：浏览器内置 PDF 阅读器在 iframe 里会反复重新加载，
+    // 实测整页被拖着每秒重载两次（渲染进程失联），改成卡片 + 主动打开
+    return `<div class="pdf-card"><div class="pdf-head"><span class="pdf-icon">📕</span>`
+      + `<span class="pdf-main"><span class="pdf-name">${escapeHtml(label)}</span>`
+      + `<span class="pdf-path">${escapeHtml(String(src))}</span></span>`
+      + `<span class="pdf-tag">PDF</span></div>`
+      + `<div class="pdf-acts"><a class="pdf-btn" href="${href}" target="_blank" rel="noopener">新窗口打开</a>`
+      + `<a class="pdf-btn" href="${href}" download="${escapeHtml(label)}">下载</a></div></div>`;
   }
   return `<a class="file-card" href="${href}" target="_blank" rel="noopener" download="${escapeHtml(label)}">`
     + `<span class="file-icon">📄</span>`
@@ -4015,9 +4021,15 @@ const EXPORT_CSS = `
   .file-dl { flex: none; padding: 2px 8px; border-radius: 6px; background: #f2f2f5; font-size: 11.5px; color: #61616b; }
   .media-video { display: block; width: 100%; max-height: 420px; margin: 1em 0; border-radius: 9px; background: #000; }
   .media-audio { display: block; width: 100%; margin: 1em 0; }
-  .pdf-card { margin: 1em 0; border: 1px solid #e6e6ea; border-radius: 9px; overflow: hidden; }
-  .pdf-frame { display: block; width: 100%; height: 460px; border: none; }
-  .pdf-foot { padding: 7px 12px; border-top: 1px solid #eeeef2; font-size: 11.5px; color: #9b9ba4; }
+  .pdf-card { margin: 1em 0; border: 1px solid #e6e6ea; border-radius: 9px; overflow: hidden; background: #fafafa; }
+  .pdf-head { display: flex; align-items: center; gap: 10px; padding: 11px 13px; }
+  .pdf-icon { flex: none; font-size: 20px; line-height: 1; }
+  .pdf-main { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
+  .pdf-name { font-size: 12.5px; color: #24242a; }
+  .pdf-path { font-size: 11px; color: #9b9ba4; }
+  .pdf-tag { flex: none; padding: 1px 7px; border-radius: 6px; background: #efecfd; color: #5b47c9; font-size: 10.5px; }
+  .pdf-acts { display: flex; gap: 8px; padding: 0 13px 11px; }
+  .pdf-btn { padding: 4px 11px; border: 1px solid #e6e6ea; border-radius: 6px; background: #fff; color: #61616b; font-size: 11.5px; text-decoration: none; }
   .badge { display: inline-block; padding: 0 7px; margin: 0 2px; border-radius: 20px; font-size: 11.5px; line-height: 19px; }
   .badge.b-purple { background: #efecfd; color: #5b47c9; }
   .badge.b-blue { background: #e6effd; color: #2f6dc9; }
@@ -7084,13 +7096,25 @@ init();
   const openBtn = document.getElementById('btn-sketch');
 
   let strokes = [];
+  let undoStack = [];        // 快照栈：每一步操作前把整幅复制一份
   let redoStack = [];
   let drawing = null;
+  let moveState = null;      // 选择工具拖动中的状态
+  let selected = null;       // 当前选中的 stroke 下标
   let tool = 'pen';
   let color = '#1f2937';
   let dpr = 1;
   let cssW = 0;
   let cssH = 0;
+
+  function cloneStrokes(list) {
+    return list.map((s) => ({ ...s, pts: (s.pts || []).map((p) => ({ x: p.x, y: p.y })) }));
+  }
+  function snapshot() {
+    undoStack.push(cloneStrokes(strokes));
+    if (undoStack.length > 120) undoStack.shift();
+    redoStack.length = 0;
+  }
 
   function prep(target, s, scale, eraserColor) {
     target.setTransform(scale, 0, 0, scale, 0, 0);
@@ -7177,10 +7201,64 @@ init();
     target.stroke();
   }
 
+  /** 一个 stroke 的外接框（判断点选、画选中虚线框都用它） */
+  function strokeBounds(s) {
+    const pts = s.pts || [];
+    if (!pts.length) return { x: 0, y: 0, w: 0, h: 0 };
+    if (s.type === 'text') {
+      let w = 0;
+      try {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.font = s.size + 'px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+        w = ctx.measureText(s.text || '').width;
+      } catch { w = (s.text || '').length * s.size * 0.6; }
+      return { x: pts[0].x, y: pts[0].y, w: Math.max(8, w), h: s.size * 1.28 };
+    }
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    pts.forEach((p) => {
+      if (p.x < x0) x0 = p.x;
+      if (p.y < y0) y0 = p.y;
+      if (p.x > x1) x1 = p.x;
+      if (p.y > y1) y1 = p.y;
+    });
+    const pad = (s.size || 3) / 2;
+    return { x: x0 - pad, y: y0 - pad, w: Math.max(2, x1 - x0 + pad * 2), h: Math.max(2, y1 - y0 + pad * 2) };
+  }
+
+  /** 从最上层往下找命中的 stroke */
+  function hitTest(p) {
+    for (let i = strokes.length - 1; i >= 0; i -= 1) {
+      const b = strokeBounds(strokes[i]);
+      const slack = 7;
+      if (p.x >= b.x - slack && p.x <= b.x + b.w + slack && p.y >= b.y - slack && p.y <= b.y + b.h + slack) return i;
+    }
+    return -1;
+  }
+
+  /** 在画布上叠一层选中框（虚线 + 四角小方块），只画不存 */
+  function drawSelection() {
+    if (selected == null) return;
+    const s = strokes[selected];
+    if (!s) { selected = null; return; }
+    const b = strokeBounds(s);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = 'rgba(109, 92, 231, 0.95)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([5, 4]);
+    ctx.strokeRect(b.x - 5, b.y - 5, b.w + 10, b.h + 10);
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(109, 92, 231, 0.95)';
+    const cs = 5;
+    [[b.x - 5, b.y - 5], [b.x + b.w + 5, b.y - 5], [b.x - 5, b.y + b.h + 5], [b.x + b.w + 5, b.y + b.h + 5]]
+      .forEach(([x, y]) => ctx.fillRect(x - cs / 2, y - cs / 2, cs, cs));
+  }
+
   function redraw() {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     strokes.forEach((s) => drawStroke(ctx, s, dpr, null));
+    drawSelection();
   }
 
   function syncSize() {
@@ -7204,18 +7282,45 @@ init();
   canvas.addEventListener('pointerdown', (ev) => {
     if (ev.button !== 0 && ev.pointerType !== 'touch') return;
     ev.preventDefault();
+    if (tool === 'select') {
+      const p = pos(ev);
+      const idx = hitTest(p);
+      selected = idx >= 0 ? idx : null;
+      if (idx >= 0) {
+        snapshot();
+        moveState = { idx, start: p, orig: cloneStrokes([strokes[idx]])[0] };
+        canvas.style.cursor = 'grabbing';
+      } else {
+        canvas.style.cursor = 'default';
+      }
+      redraw();
+      return;
+    }
     if (tool === 'text') { askText(pos(ev)); return; }
     try { canvas.setPointerCapture(ev.pointerId); } catch { /* 忽略 */ }
+    snapshot();
     const type = tool === 'eraser' ? 'pen' : tool;
     drawing = { type, tool, color, size: Number(sizeEl.value) || 3, pts: [pos(ev)] };
     strokes.push(drawing);
-    redoStack.length = 0;
     if (type === 'pen') redraw();
   });
 
   canvas.addEventListener('pointermove', (ev) => {
-    if (!drawing) return;
     const p = pos(ev);
+    if (moveState) {
+      const dx = p.x - moveState.start.x;
+      const dy = p.y - moveState.start.y;
+      const s = strokes[moveState.idx];
+      if (s) {
+        s.pts = moveState.orig.pts.map((q) => ({ x: q.x + dx, y: q.y + dy }));
+        redraw();
+      }
+      return;
+    }
+    if (!drawing) {
+      if (tool === 'select') canvas.style.cursor = hitTest(p) >= 0 ? 'grab' : 'default';
+      return;
+    }
     if (drawing.type === 'pen') {
       const last = drawing.pts[drawing.pts.length - 1];
       if (!last) return;
@@ -7241,11 +7346,17 @@ init();
   });
 
   const endDraw = () => {
+    if (moveState) {
+      moveState = null;
+      canvas.style.cursor = tool === 'select' ? 'default' : 'crosshair';
+      return;
+    }
     if (drawing && drawing.type !== 'pen') {
       const p0 = drawing.pts[0];
       const p1 = drawing.pts[1] || p0;
       if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 3) {
         strokes.pop();     // 只是点了一下，没拖出形状，别留个空对象
+        undoStack.pop();   // 这次快照也一并撤掉，免得撤销栈被点空白填满
         redraw();
       }
     }
@@ -7264,8 +7375,8 @@ init();
     input.remove();
     const value = input.value.trim();
     if (!commit || !value) return;
+    snapshot();
     strokes.push({ type: 'text', tool: 'text', color: meta.color, size: meta.size, text: value, pts: [{ x: meta.x, y: meta.y }] });
-    redoStack.length = 0;
     redraw();
   }
 
@@ -7292,14 +7403,37 @@ init();
   }
 
   function undo() {
-    if (!strokes.length) { toast('没有可撤销的笔迹'); return; }
-    redoStack.push(strokes.pop());
+    if (!undoStack.length) { toast('没有可撤销的操作'); return; }
+    redoStack.push(cloneStrokes(strokes));
+    strokes = undoStack.pop();
+    selected = null;
     redraw();
   }
   function redo() {
-    if (!redoStack.length) { toast('没有可重做的笔迹'); return; }
-    strokes.push(redoStack.pop());
+    if (!redoStack.length) { toast('没有可重做的操作'); return; }
+    undoStack.push(cloneStrokes(strokes));
+    strokes = redoStack.pop();
+    selected = null;
     redraw();
+  }
+
+  function deleteSelected() {
+    if (selected == null) return false;
+    if (!strokes[selected]) { selected = null; return false; }
+    snapshot();
+    strokes.splice(selected, 1);
+    selected = null;
+    redraw();
+    return true;
+  }
+  function nudgeSelected(dx, dy) {
+    if (selected == null) return false;
+    const s = strokes[selected];
+    if (!s) { selected = null; return false; }
+    if (!nudgeSelected.armed) { snapshot(); nudgeSelected.armed = true; setTimeout(() => { nudgeSelected.armed = false; }, 600); }
+    s.pts = s.pts.map((q) => ({ x: q.x + dx, y: q.y + dy }));
+    redraw();
+    return true;
   }
 
   let clearArmedAt = 0;
@@ -7313,8 +7447,9 @@ init();
       return;
     }
     clearArmedAt = 0;
+    snapshot();
     strokes = [];
-    redoStack = [];
+    selected = null;
     redraw();
     toast('已清空');
   });
@@ -7322,7 +7457,10 @@ init();
   document.querySelectorAll('.sketch-btn[data-tool]').forEach((b) => {
     b.addEventListener('click', () => {
       tool = b.dataset.tool;
+      if (tool !== 'select') { selected = null; }
+      canvas.style.cursor = tool === 'select' ? 'default' : 'crosshair';
       document.querySelectorAll('.sketch-btn[data-tool]').forEach((x) => x.classList.toggle('on', x === b));
+      redraw();
     });
   });
 
@@ -7427,6 +7565,23 @@ init();
       ev.stopPropagation();
       if (key === 'y' || (key === 'z' && ev.shiftKey)) redo();
       else undo();
+      return;
+    }
+    if (textInput) return;       // 输入框里按键归输入框
+    if (selected != null && (key === 'delete' || key === 'backspace')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      deleteSelected();
+      return;
+    }
+    if (selected != null && (key === 'arrowleft' || key === 'arrowright' || key === 'arrowup' || key === 'arrowdown')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const step = ev.shiftKey ? 10 : 1;
+      if (key === 'arrowleft') nudgeSelected(-step, 0);
+      else if (key === 'arrowright') nudgeSelected(step, 0);
+      else if (key === 'arrowup') nudgeSelected(0, -step);
+      else nudgeSelected(0, step);
     }
   }, true);
 })();

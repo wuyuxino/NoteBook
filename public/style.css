@@ -2515,15 +2515,42 @@ details.fold[open] summary::before { transform: rotate(90deg); }
   border: 1px solid var(--border-soft);
   border-radius: var(--r-lg);
   overflow: hidden;
-}
-.pdf-frame {
-  display: block;
-  width: 100%;
-  height: 460px;
-  border: none;
   background: var(--bg-side);
 }
-.pdf-foot { padding: 7px 12px; border-top: 1px solid var(--border-soft); font-size: 11.5px; color: var(--text-faint); }
+.pdf-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+}
+.pdf-icon { flex: none; font-size: 20px; line-height: 1; }
+.pdf-main { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
+.pdf-name { font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pdf-path { font-size: 11px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pdf-tag {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: var(--r-md);
+  background: rgba(109, 92, 231, .14);
+  color: var(--accent);
+  font-size: 10.5px;
+  letter-spacing: .5px;
+}
+.pdf-acts {
+  display: flex;
+  gap: 8px;
+  padding: 0 13px 11px;
+}
+.pdf-btn {
+  padding: 4px 11px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-md);
+  background: var(--bg-hover);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.pdf-btn:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
 .media-bad { display: inline-block; padding: 2px 8px; border-radius: var(--r-md); background: rgba(224,82,82,.14); color: #e05252; font-size: 12px; }
 
 /* ---------- 状态徽章 ---------- */
