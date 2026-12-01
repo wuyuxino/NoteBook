@@ -264,6 +264,7 @@
 </aside>
 
 <input type="file" id="file-input" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml,video/mp4,video/webm,video/quicktime,video/x-matroska,audio/mpeg,audio/mp4,audio/ogg,audio/wav,application/pdf,application/zip,.7z,.rar,.gz,.tar" hidden>
+<input type="file" id="miss-picker" hidden>
 
 <div id="folder-menu" class="menu folder-menu" hidden>
   <button type="button" data-folder="rename">重命名分类</button>
@@ -391,6 +392,7 @@
     </div>
     <div class="sketch-group">
       <label class="sketch-check"><input id="sketch-white" type="checkbox" checked> 白底</label>
+      <button type="button" id="sketch-insert" class="sketch-btn sketch-text" title="存进 notes/assets 并插到当前笔记光标处">插入到笔记</button>
       <button type="button" id="sketch-export" class="sketch-btn sketch-text primary">导出 PNG</button>
       <button type="button" id="sketch-copy" class="sketch-btn sketch-text">复制</button>
       <button type="button" id="sketch-close" class="sketch-btn sketch-text">关闭</button>

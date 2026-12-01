@@ -64,6 +64,7 @@ const el = {
   modeSwitch: document.getElementById('mode-switch'),
   insertGroup: document.querySelector('.insert-group'),
   fileInput: document.getElementById('file-input'),
+  missPicker: document.getElementById('miss-picker'),
   btnOutline: document.getElementById('btn-outline'),
   btnBacklink: document.getElementById('btn-backlink'),
   btnTrash: document.getElementById('btn-trash'),
@@ -305,6 +306,91 @@ function resolveAsset(src) {
 /** 当前笔记列表，供 [[双链]] 判断目标是否存在 */
 let knownNotes = new Set();
 
+/* ---------- 附件是否还在：渲染前就知道，别等裂图才发现 ---------- */
+// 全库附件名清单（来自 /api/assets/orphans?all=1）。为 null 表示还没取到，
+// 这时退回"加载失败再兜"的被动判断，界面上不会有区别，只是会多发几次 404。
+let assetInventory = null;
+
+async function loadAssetInventory() {
+  try {
+    const data = await api('/api/assets/orphans?all=1');
+    assetInventory = new Set(((data && data.items) || []).map((i) => i.name));
+  } catch {
+    assetInventory = null;   // 取不到就保持旧值，不要清空成"全都存在"
+  }
+}
+
+/** assets/x.png → x.png（去掉 ./ 前缀、查询串，并还原渲染时转义过的 &amp; 等） */
+function assetRefName(src) {
+  const s = String(src || '').trim()
+    .replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"');
+  if (!/^(?:\.\/)?assets\//i.test(s)) return null;
+  const tail = s.replace(/^(?:\.\/)?assets\//i, '').split(/[?#]/)[0];
+  return tail || null;
+}
+
+function assetIsMissing(src) {
+  if (!assetInventory) return false;
+  const name = assetRefName(src);
+  return !!name && !assetInventory.has(name);
+}
+
+const ASSET_KIND_LABEL = { image: '图片', video: '视频', audio: '音频', pdf: 'PDF', file: '附件' };
+
+function missingFileHtml(kind, name, src) {
+  const label = ASSET_KIND_LABEL[kind] || '附件';
+  const shown = String(name || '').trim() || assetRefName(src) || label;
+  return `<div class="missing-file" title="${escapeHtml(src)}">`
+    + `<span class="missing-icon">⚠</span>`
+    + `<span class="missing-main"><span class="missing-name">${escapeHtml(shown)}</span>`
+    + `<span class="missing-path">${escapeHtml(String(src))}</span></span>`
+    + `<span class="missing-tag">${label}已缺失</span>`
+    + `<button type="button" class="missing-pick" data-src="${escapeHtml(String(src))}">重新指定文件</button>`
+    + `</div>`;
+}
+
+/** 渲染完扫一遍：清单没取到（或刚上传还没刷新）时，靠 error 事件把破图换掉 */
+function markMissingMedia() {
+  for (const node of el.preview.querySelectorAll('img, video, audio')) {
+    const src = node.getAttribute('src') || '';
+    if (!assetRefName(src)) continue;
+    const kind = node.tagName === 'IMG' ? 'image' : node.tagName === 'VIDEO' ? 'video' : 'audio';
+    const name = node.getAttribute('alt') || assetRefName(src);
+    const swap = () => {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = missingFileHtml(kind, name, src);
+      const card = tpl.content.firstElementChild;
+      if (card) node.replaceWith(card);
+    };
+    node.addEventListener('error', swap, { once: true });
+    // 有些图在监听挂上之前就已经失败（同步 404），补一次判断
+    if (node.tagName === 'IMG' && node.complete && node.naturalWidth === 0) swap();
+  }
+}
+
+/* ---------- 缺失附件：就地重新指定文件 ---------- */
+// 点了哪张占位卡的"重新指定文件"：选完文件后拿这个旧引用去正文里定位替换
+let missPendingSrc = null;
+
+// 一次抓出正文里所有以 assets/ 开头的引用（图片 / !file / !video / !audio / !pdf），
+// 逐个按"规范化后的文件名"比对，避免为不同写法拼多种转义正则
+const ASSET_REF_ANY_RE = /!?(file|video|audio|pdf)?\[([^\]\n]*)\]\(((?:\.\/)?assets\/[^)\s]+)\)/g;
+
+function replaceMissingRef(text, oldSrc, newSrc, newKind, newAlt) {
+  const oldName = assetRefName(oldSrc);
+  if (!oldName) return { text, count: 0 };
+  let count = 0;
+  const next = String(text).replace(ASSET_REF_ANY_RE, (whole, kind, alt, src) => {
+    if (assetRefName(src) !== oldName) return whole;
+    count += 1;
+    const label = (alt && alt.trim()) ? alt : newAlt;
+    if (kind === newKind) return `!${kind}[${label}](${newSrc})`;
+    if (!kind && newKind === 'image') return `![${label}](${newSrc})`;
+    return assetMarkdown(newKind, label, newSrc);   // 换了类型：整条改写成对应的标记
+  });
+  return { text: next, count };
+}
+
 /* ---------- 数学公式（本地 KaTeX） ---------- */
 function mathHtml(tex, display) {
   const katex = window.katex;
@@ -335,6 +421,8 @@ function mediaCardHtml(kind, name, src) {
   const href = safeMediaSrc(src);
   const label = (name || '').trim() || String(src || '').split('/').pop() || kind;
   if (!href) return `<span class="media-bad">⚠ 只支持 assets/ 或 http(s) 地址：${escapeHtml(src)}</span>`;
+  // 附件在磁盘上已经没了（被改名 / 删除 / 从老版本恢复）：给张卡片说明，不要留个点了才 404 的死链接
+  if (assetIsMissing(src)) return missingFileHtml(kind, label, src);
   if (kind === 'video') {
     return `<video class="media-video" controls preload="metadata" src="${href}"></video>`;
   }
@@ -405,7 +493,9 @@ function inlineMd(raw, lineNo) {
 
   s = escapeHtml(s);
   s = s.replace(/!\[([^\]\n]*)\]\(([^)\s]+)\)/g,
-    (_, alt, src) => `<img src="${resolveAsset(src)}" alt="${alt}" loading="lazy">`);
+    (_, alt, src) => (assetIsMissing(src)
+      ? missingFileHtml('image', alt, src)
+      : `<img src="${resolveAsset(src)}" alt="${alt}" loading="lazy">`));
   s = s.replace(/\[\[([^\]\n]+)\]\]/g, (_, rawName) => {
     const name = rawName.trim();
     const exists = knownNotes.has(name);
@@ -1773,6 +1863,7 @@ function renderPreview(full = false) {
   setupHtmlFrames();
   setupFoldTitleHooks();
   markBlockImages();
+  markMissingMedia();
   if (state.calZoomLine !== null) syncCalZoom();
   if (searchQuery) highlightPreviewQuery(false);
   // 恢复期间冻结联动，恢复动作本身触发的 scroll 事件不再回写编辑器
@@ -2720,6 +2811,11 @@ async function uploadAssetFile(file) {
     });
     const data = await resp.json().catch(() => null);
     if (!resp.ok) throw new Error((data && data.error) || `上传失败 ${resp.status}`);
+    // 新附件立刻记进清单，插入后马上渲染/重绘都不会被误判成"已缺失"
+    if (assetInventory && data && data.path) {
+      const added = assetRefName(data.path);
+      if (added) assetInventory.add(added);
+    }
     setStatus('已保存附件', 'ok');
     return data;
   } catch (err) {
@@ -3813,12 +3909,13 @@ async function renderTrash() {
  *  附件清理：未被任何现存 / 回收站笔记引用的孤儿文件
  * ================================================================ */
 const ASSET_IMG_EXT = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
+let assetsShowAll = false;   // 附件抽屉：是否连"正在被引用"的一起列出
 
 async function renderAssets() {
   el.drawerBody.innerHTML = '<div class="drawer-empty">读取中…</div>';
   let data;
   try {
-    data = await api('/api/assets/orphans');
+    data = await api('/api/assets/orphans' + (assetsShowAll ? '?all=1' : ''));
   } catch (err) {
     el.drawerBody.innerHTML = `<div class="drawer-empty">读取失败：${escapeHtml(err.message)}</div>`;
     return;
@@ -3834,21 +3931,32 @@ async function renderAssets() {
   const delBtn = document.createElement('button');
   delBtn.type = 'button';
   delBtn.className = 'restore-btn';
+  const allBtn = document.createElement('button');
+  allBtn.type = 'button';
+  allBtn.className = 'ghost-btn asset-all';
+  allBtn.textContent = assetsShowAll ? '只看未引用' : '显示全部附件';
 
   function refreshBar() {
-    const boxes = [...el.drawerBody.querySelectorAll('.asset-check')];
+    const boxes = [...el.drawerBody.querySelectorAll('.asset-check:not(:disabled)')];
     const checked = boxes.filter((c) => c.checked);
+    const free = items.filter((i) => !i.refs).length;
     barLabel.textContent = items.length
-      ? `${items.length} 个未引用 · 共 ${fmtBytes(data.totalBytes)}`
-      : '没有未被引用的附件';
+      ? `${items.length} 个附件 · ${free} 个未被引用 · 共 ${fmtBytes(data.totalBytes)}`
+      : 'assets 里还没有附件';
     delBtn.textContent = `删除选中（${checked.length}）`;
     delBtn.disabled = !checked.length;
     checkAll.checked = boxes.length > 0 && checked.length === boxes.length;
   }
 
   checkAll.addEventListener('change', () => {
-    el.drawerBody.querySelectorAll('.asset-check').forEach((c) => { c.checked = checkAll.checked; });
+    el.drawerBody.querySelectorAll('.asset-check').forEach((c) => {
+      if (!c.disabled) c.checked = checkAll.checked;
+    });
     refreshBar();
+  });
+  allBtn.addEventListener('click', () => {
+    assetsShowAll = !assetsShowAll;
+    renderAssets();
   });
   delBtn.addEventListener('click', async () => {
     const names = [...el.drawerBody.querySelectorAll('.asset-check:checked')].map((c) => c.value);
@@ -3858,6 +3966,7 @@ async function renderAssets() {
     try {
       const res = await api('/api/assets/orphans/delete', jsonPost({ names }));
       toast(`已删除 ${res.deleted} 个附件，释放 ${fmtBytes(res.freedBytes)}`);
+      await loadAssetInventory();
       renderAssets();
     } catch (err) {
       delBtn.disabled = false;
@@ -3865,13 +3974,13 @@ async function renderAssets() {
     }
   });
 
-  bar.append(checkAll, barLabel, delBtn);
+  bar.append(checkAll, barLabel, delBtn, allBtn);
   el.drawerBody.appendChild(bar);
 
   if (!items.length) {
     const empty = document.createElement('div');
     empty.className = 'drawer-empty';
-    empty.textContent = '附件都在被引用，没有孤儿文件。';
+    empty.textContent = assetsShowAll ? 'assets 里还没有附件。' : '附件都在被引用，没有孤儿文件。';
     el.drawerBody.appendChild(empty);
     refreshBar();
     return;
@@ -3884,6 +3993,7 @@ async function renderAssets() {
     box.type = 'checkbox';
     box.className = 'asset-check';
     box.value = item.name;
+    box.disabled = !!item.refs;     // 被引用的不能删
     box.addEventListener('change', refreshBar);
 
     const info = document.createElement('div');
@@ -3893,7 +4003,8 @@ async function renderAssets() {
     name.textContent = item.name;
     const meta = document.createElement('div');
     meta.className = 'trash-meta';
-    meta.textContent = `${fmtBytes(item.size)} · ${fmtTime(item.mtime)}`;
+    meta.textContent = `${fmtBytes(item.size)} · ${fmtTime(item.mtime)} · `
+      + (item.refs ? `被 ${item.refs} 篇引用` : '未被引用');
     info.append(name, meta);
 
     if (ASSET_IMG_EXT.test(item.name)) {
@@ -3902,7 +4013,36 @@ async function renderAssets() {
       name.addEventListener('click', () => window.open(`/assets/${encodeURIComponent(item.name)}`, '_blank'));
     }
 
-    row.append(box, info);
+    const rn = document.createElement('button');
+    rn.type = 'button';
+    rn.className = 'ghost-btn asset-rename';
+    rn.textContent = '改名';
+    rn.addEventListener('click', async () => {
+      const extMatch = /\.[A-Za-z0-9]+$/.exec(item.name);
+      const ext = extMatch ? extMatch[0] : '';
+      const base = ext ? item.name.slice(0, -ext.length) : item.name;
+      const answer = window.prompt(`改成什么名字？（扩展名 ${ext || '无'} 会保留）`, base);
+      if (answer === null) return;
+      const to = answer.trim();
+      if (!to || to === base) return;
+      rn.disabled = true;
+      try {
+        // 先把编辑器里未落盘的内容写下去，否则服务端替换的是磁盘旧内容，回头一保存又被覆盖
+        await flushSave();
+        const res = await api('/api/assets/rename', jsonPost({ name: item.name, to }));
+        const hitCurrent = state.currentId && (res.replaced || []).includes(state.currentId);
+        toast(`已改名为 ${res.name}，更新了 ${(res.replaced || []).length} 篇笔记引用`);
+        await refreshNotes();
+        await loadAssetInventory();
+        if (hitCurrent) await openNote(state.currentId);
+        renderAssets();
+      } catch (err) {
+        rn.disabled = false;
+        toast(`改名失败：${err.message}`, true);
+      }
+    });
+
+    row.append(box, info, rn);
     el.drawerBody.appendChild(row);
   }
   refreshBar();
@@ -5268,6 +5408,38 @@ el.fileInput.addEventListener('change', async () => {
   if (file) await insertImage(file);
 });
 
+/* 缺失附件占位卡上的「重新指定文件」：选本地文件 → 上传 → 把正文里旧引用整条换成新路径 */
+el.preview.addEventListener('click', (event) => {
+  const pick = event.target.closest('.missing-pick');
+  if (!pick) return;
+  const src = pick.dataset.src || '';
+  if (!assetRefName(src)) return;
+  missPendingSrc = src;
+  el.missPicker.value = '';
+  el.missPicker.click();
+});
+
+el.missPicker.addEventListener('change', async () => {
+  const file = el.missPicker.files && el.missPicker.files[0];
+  el.missPicker.value = '';
+  const src = missPendingSrc;
+  missPendingSrc = null;
+  if (!file || !src) return;
+  const kind = assetKind(file);
+  if (!kind) { toast('不支持的文件类型', true); return; }
+  const data = await uploadAssetFile(file);
+  if (!data || !data.path) return;
+  const { text, count } = replaceMissingRef(
+    el.editor.value, src, data.path, kind, assetAlt(file, kind),
+  );
+  if (!count) {
+    toast('文件已传进 assets，但正文里没找到这条引用（可能刚改过），请手动替换', true);
+    return;
+  }
+  applyText(text, el.editor.selectionStart || 0);
+  toast(`已重新指定为 ${data.path}，替换了 ${count} 处引用`);
+});
+
 el.editor.addEventListener('input', markEdited);
 
 if (el.btnClean) el.btnClean.addEventListener('click', cleanHtmlInNote);
@@ -6103,6 +6275,9 @@ async function init() {
   syncInsertScrollHint();
 
   await refreshNotes();
+  // 附件清单要在第一屏渲染之前拿到：否则打开一篇引用了已删 / 已改名附件的笔记，
+  // 预览会先闪一下破图，再被 error 事件兜底换掉
+  await loadAssetInventory();
 
   const forced = new URLSearchParams(location.search).get('open');
   const last = localStorage.getItem(LS.last);
@@ -6593,17 +6768,69 @@ function diffHtml(oldText, newText) {
 }
 
 function buildHistPanel(panel, snap, item, id) {
-  const restore = async () => {
+  // 与 server.js 的 ASSET_REF_RE 保持一致：文件名允许中文，但不能含右括号 / 空白 / 引号 / 尖括号 / 反引号
+  const HIST_ASSET_RE = /(?:^|[/\s("'(`])assets\/([^)\s"'<`\\]+)/g;
+
+  function assetsInText(text) {
+    const names = new Set();
+    HIST_ASSET_RE.lastIndex = 0;
+    let m;
+    while ((m = HIST_ASSET_RE.exec(text))) {
+      let name = m[1];
+      try { name = decodeURIComponent(name); } catch { /* 含非法 % 就按原样比对 */ }
+      names.add(name);
+    }
+    return names;
+  }
+
+  // 恢复前把快照引用的附件和 assets 现状对一遍：改名 / 删除之后从老版本恢复，
+  // 那些旧文件名已经不存在，先告诉用户会裂哪几处，别等恢复完才发现
+  async function findMissingAssets(text) {
+    const refs = assetsInText(text);
+    if (!refs.size) return [];
+    const all = await api('/api/assets/orphans?all=1');
+    const have = new Set(((all && all.items) || []).map((i) => i.name));
+    return [...refs].filter((n) => !have.has(n));
+  }
+
+  const doRestore = async (missing) => {
     try {
       await flushSave();
       await api('/api/history/restore', jsonPost({ id, name: item.name }));
       state.currentId = null;   // 强制 openNote 重新从磁盘读回内容
       await openNote(id);
-      toast(`已恢复到 ${fmtClock(item.time)} 的版本`);
+      toast(`已恢复到 ${fmtClock(item.time)} 的版本`
+        + (missing.length ? `，其中 ${missing.length} 个附件已失效` : ''));
       closeDrawer();
     } catch (err) {
       toast(`恢复失败：${err.message}`, true);
     }
+  };
+
+  // 缺失附件不用原生 confirm：在面板里就地列出来，用户点「仍然恢复」才继续，
+  // 「取消」退回原文预览。这样几个旧文件名都能一眼看清，也不占系统弹窗。
+  const showMissing = (missing) => {
+    const shown = missing.slice(0, 12).map((n) => `<li>${escapeHtml(n)}</li>`).join('');
+    const more = missing.length > 12 ? `<li class="hist-more">…… 还有 ${missing.length - 12} 个</li>` : '';
+    panel.innerHTML = `<div class="hist-missing">`
+      + `<div class="hist-missing-head">这一版引用了 ${missing.length} 个 assets 里已经不存在的附件</div>`
+      + `<div class="hist-missing-sub">它们多半被改过名或删掉了，恢复后这些位置会裂图：</div>`
+      + `<ul class="hist-missing-list">${shown}${more}</ul>`
+      + `<div class="hist-actions">`
+      + `<button type="button" class="primary-btn hist-force">仍然恢复</button>`
+      + `<button type="button" class="ghost-btn hist-cancel">取消</button>`
+      + `<span class="hist-tip">可以先把附件改回原名，或在恢复后手动改这几处引用</span></div></div>`;
+    panel.querySelector('.hist-force').addEventListener('click', () => doRestore(missing));
+    panel.querySelector('.hist-cancel').addEventListener('click', showPreview);
+  };
+
+  const restore = async () => {
+    let missing = [];
+    try {
+      missing = await findMissingAssets(snap.content);
+    } catch { /* 检查本身失败就不拦，恢复优先 */ }
+    if (missing.length) showMissing(missing);
+    else doRestore([]);
   };
 
   const showPreview = () => {
@@ -7488,6 +7715,34 @@ init();
     strokes.forEach((s) => drawStroke(octx, s, scale, white ? '#fff' : null));
     return new Promise((res) => out.toBlob((b) => res(b), 'image/png'));
   }
+
+  document.getElementById('sketch-insert').addEventListener('click', async () => {
+    if (!strokes.length) { toast('画布还是空的，先画点什么'); return; }
+    if (!state.currentId) { toast('先打开一篇笔记，再插入', true); return; }
+    const btn = document.getElementById('sketch-insert');
+    btn.disabled = true;
+    try {
+      finishText(true);
+      const blob = await exportBlob();
+      if (!blob) { toast('生成图片失败：浏览器没给出数据', true); return; }
+      const file = new File([blob], `涂鸦-${stamp()}.png`, { type: 'image/png' });
+      const data = await uploadAssetFile(file);
+      if (!data) return;
+      const value = el.editor.value;
+      const start = el.editor.selectionStart;
+      const prefix = start > 0 && value[start - 1] !== '\n' ? '\n\n' : '';
+      const markdown = `![涂鸦 ${stamp()}](${data.path})`;
+      applyText(value.slice(0, start) + prefix + markdown + '\n' + value.slice(start),
+        start + prefix.length + markdown.length + 1);
+      el.editor.focus();
+      toast('已插入到当前笔记光标处');
+      closeSketch();
+    } catch (err) {
+      toast(`插入失败：${err.message}`, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   document.getElementById('sketch-export').addEventListener('click', async () => {
     if (!strokes.length) { toast('画布还是空的，先画点什么'); return; }

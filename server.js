@@ -851,15 +851,22 @@ async function buildGraph() {
 
 
 /* ---------- 孤儿附件：未被任何现存 / 回收站笔记引用的 assets 文件 ---------- */
-const ASSET_REF_RE = /(?:^|[/\s("'(`])assets\/([A-Za-z0-9._-]+)/g;
+// 文件名允许中文等非 ASCII 字符（附件可改成「说明书封面.pdf」这种可读名），
+// 但不能含右括号 / 空白 / 引号 / 尖括号 / 反引号 / 反斜杠——这些是 md 链接里的边界
+const ASSET_REF_RE = /(?:^|[/\s("'(`])assets\/([^)\s"'<`\\]+)/g;
 
-function collectAssetRefs(content, used) {
+function collectAssetRefs(content, used, id) {
   ASSET_REF_RE.lastIndex = 0;
   let m;
-  while ((m = ASSET_REF_RE.exec(content))) used.add(m[1]);
+  while ((m = ASSET_REF_RE.exec(content))) {
+    if (!used.has(m[1])) used.set(m[1], new Set());
+    if (id) used.get(m[1]).add(id);
+  }
 }
 
-async function collectReferencedAssets(used) {
+/** 返回 Map<文件名, Set<引用它的笔记 id>>（回收站的记成 回收站/文件名） */
+async function collectReferencedAssets() {
+  const used = new Map();
   // 现存笔记（走缓存正文）
   async function walkLive(dir, prefix) {
     let entries;
@@ -876,7 +883,7 @@ async function collectReferencedAssets(used) {
       const id = prefix ? `${prefix}/${entry.name.slice(0, -3)}` : entry.name.slice(0, -3);
       let content;
       try { content = (await getCachedNote(id, full)).content; } catch { continue; }
-      collectAssetRefs(content, used);
+      collectAssetRefs(content, used, id);
     }
   }
   await walkLive(NOTES_DIR, '');
@@ -886,13 +893,13 @@ async function collectReferencedAssets(used) {
   try { trashEntries = await fsp.readdir(TRASH_DIR, { withFileTypes: true }); } catch { trashEntries = []; }
   for (const entry of trashEntries) {
     if (entry.name.startsWith('.') || !entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;
-    try { collectAssetRefs(await fsp.readFile(path.join(TRASH_DIR, entry.name), 'utf8'), used); } catch { /* 忽略 */ }
+    try { collectAssetRefs(await fsp.readFile(path.join(TRASH_DIR, entry.name), 'utf8'), used, `回收站/${entry.name}`); } catch { /* 忽略 */ }
   }
+  return used;
 }
 
-async function scanOrphanAssets() {
-  const used = new Set();
-  await collectReferencedAssets(used);
+async function scanAssets(all = false) {
+  const used = await collectReferencedAssets();
 
   const items = [];
   let totalBytes = 0;
@@ -903,17 +910,99 @@ async function scanOrphanAssets() {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) { await walkAssets(full); continue; }
       if (!entry.isFile()) continue;
-      if (used.has(entry.name)) continue;   // 当前附件平铺按 basename 去重
+      const refSet = used.get(entry.name);
+      const refs = refSet ? refSet.size : 0;
+      if (!all && refs) continue;   // 当前附件平铺按 basename 去重
       let stat;
       try { stat = await fsp.stat(full); } catch { continue; }
-      items.push({ name: entry.name, size: stat.size, mtime: stat.mtimeMs });
+      items.push({ name: entry.name, size: stat.size, mtime: stat.mtimeMs, refs });
       totalBytes += stat.size;
     }
   }
   await walkAssets(ASSETS_DIR);
   items.sort((a, b) => b.size - a.size || a.name.localeCompare(b.name));
-  return { items, totalBytes, referenced: used.size };
+  return { items, totalBytes, referenced: used.size, all: !!all };
 }
+
+/** 附件改名：只改 basename，扩展名必须保持；随后同步替换全库（含回收站）引用 */
+const ASSET_NAME_RE = /^[^\\/\x00-\x1f]{1,160}$/;
+
+function checkAssetName(raw, ext) {
+  const input = String(raw || '').trim();
+  if (!input) throw Object.assign(new Error('名字不能为空'), { status: 400 });
+  if (!ASSET_NAME_RE.test(input)) throw Object.assign(new Error('名字里不能有 / \\ 或控制字符，长度不超过 160'), { status: 400 });
+  if (input.startsWith('.')) throw Object.assign(new Error('名字不能以点开头'), { status: 400 });
+  const hasExt = /\.[A-Za-z0-9]{1,8}$/.test(input);
+  if (!hasExt) return input + ext;
+  if (!input.toLowerCase().endsWith(ext.toLowerCase())) {
+    throw Object.assign(new Error(`扩展名要保持 ${ext}，不能改类型`), { status: 400 });
+  }
+  return input;
+}
+
+function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+async function replaceAssetRefs(oldName, newName) {
+  const touched = [];
+  const files = [];
+  async function walk(dir) {
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'assets' || entry.name === '.history') continue;
+        await walk(full);
+        continue;
+      }
+      if (entry.name.toLowerCase().endsWith('.md')) files.push({ full, id: null });
+    }
+  }
+  await walk(NOTES_DIR);
+  let trashEntries;
+  try { trashEntries = await fsp.readdir(TRASH_DIR, { withFileTypes: true }); } catch { trashEntries = []; }
+  for (const entry of trashEntries) {
+    if (entry.name.startsWith('.') || !entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;
+    files.push({ full: path.join(TRASH_DIR, entry.name), id: `回收站/${entry.name}` });
+  }
+
+  const re = new RegExp(`assets/${escapeRe(oldName)}(?![A-Za-z0-9._-])`, 'g');
+  for (const f of files) {
+    let text;
+    try { text = await fsp.readFile(f.full, 'utf8'); } catch { continue; }
+    if (!text.includes(`assets/${oldName}`)) continue;
+    const next = text.replace(re, `assets/${newName}`);
+    if (next === text) continue;
+    await fsp.writeFile(f.full, next);
+    if (f.id) touched.push(f.id);
+    else {
+      // 现存笔记：把相对路径换回 id
+      touched.push(path.relative(NOTES_DIR, f.full).replace(/\\/g, '/').replace(/\.md$/i, ''));
+    }
+  }
+  return touched;
+}
+
+async function renameAsset(oldName, rawNew) {
+  if (!ASSET_NAME_RE.test(String(oldName || '') ) || String(oldName).includes('/')) {
+    throw Object.assign(new Error('附件名不合法'), { status: 400 });
+  }
+  const ext = path.extname(oldName);
+  const newName = checkAssetName(rawNew, ext);
+  const from = path.join(ASSETS_DIR, oldName);
+  if (!from.startsWith(ASSETS_DIR)) throw Object.assign(new Error('附件名不合法'), { status: 400 });
+  let stat;
+  try { stat = await fsp.stat(from); } catch { throw Object.assign(new Error('附件不存在'), { status: 404 }); }
+  if (!stat.isFile()) throw Object.assign(new Error('附件不存在'), { status: 404 });
+  const to = path.join(ASSETS_DIR, newName);
+  if (newName === oldName) return { name: newName, replaced: [] };
+  if (fs.existsSync(to)) throw Object.assign(new Error('已存在同名附件'), { status: 409 });
+  await fsp.rename(from, to);
+  const replaced = await replaceAssetRefs(oldName, newName);
+  return { name: newName, replaced };
+}
+
 
 async function assetStats() {
   let files = 0;
@@ -1639,9 +1728,21 @@ async function handleApi(req, res, url) {
   // 孤儿附件：未被任何现存 / 回收站笔记引用的 assets 文件
   if (route === '/api/assets/orphans' && req.method === 'GET') {
     try {
-      return sendJson(res, 200, await scanOrphanAssets());
+      return sendJson(res, 200, await scanAssets(url.searchParams.get('all') === '1'));
     } catch (err) {
       return sendJson(res, 500, { error: err.message });
+    }
+  }
+
+  // 附件改名（保留扩展名），并把全库引用一并替换
+  if (route === '/api/assets/rename' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      const result = await renameAsset(String(body.name || ''), String(body.to || ''));
+      log(`附件改名 ${body.name} → ${result.name}，更新 ${result.replaced.length} 篇笔记`);
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, err.status || 500, { error: err.message });
     }
   }
 

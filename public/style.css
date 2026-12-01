@@ -1956,6 +1956,9 @@ details.fold[open] summary::before { transform: rotate(90deg); }
 }
 .asset-row:hover { background: var(--bg-hover); }
 .asset-check { flex: 0 0 auto; }
+.asset-check:disabled { opacity: .35; cursor: not-allowed; }
+.asset-all { flex: none; padding: 3px 9px; font-size: 11.5px; white-space: nowrap; }
+.asset-rename { flex: none; padding: 3px 9px; font-size: 11.5px; white-space: nowrap; }
 
 /* ---------- 导出菜单 ---------- */
 .export-wrap { position: relative; }
@@ -2553,6 +2556,53 @@ details.fold[open] summary::before { transform: rotate(90deg); }
 .pdf-btn:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
 .media-bad { display: inline-block; padding: 2px 8px; border-radius: var(--r-md); background: rgba(224,82,82,.14); color: #e05252; font-size: 12px; }
 
+/* 附件已缺失：引用还在、文件没了（改名 / 删除 / 从老版本恢复）时的占位 */
+.missing-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: 2px 0;
+  padding: 6px 11px;
+  border: 1px dashed var(--border-soft);
+  border-radius: var(--r-lg);
+  background: var(--bg-side);
+  vertical-align: middle;
+}
+.missing-icon { flex: none; font-size: 15px; line-height: 1; color: var(--danger); }
+.missing-main { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 1px; }
+.missing-name {
+  font-size: 12.5px;
+  color: var(--text-dim);
+  text-decoration: line-through;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.missing-path { font-size: 11px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.missing-tag {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(224, 82, 82, .5);
+  color: var(--danger);
+  font-size: 10.5px;
+  letter-spacing: .5px;
+}
+.missing-pick {
+  flex: none;
+  padding: 2px 9px;
+  border: 1px solid rgba(224, 82, 82, .45);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.6;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.missing-pick:hover { background: rgba(224, 82, 82, .13); border-color: var(--danger); }
+
 /* ---------- 状态徽章 ---------- */
 .markdown-body .badge {
   display: inline-block;
@@ -2807,6 +2857,26 @@ mark.search-hit-active {
 .hist-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .hist-actions .primary-btn { margin-top: 0; padding: 6px 12px; font-size: 12px; }
 .hist-tip { font-size: 10.5px; color: var(--text-faint); flex: 1; }
+
+.hist-missing {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  background: rgba(240, 100, 92, .07);
+}
+.hist-missing-head { font-size: 12.5px; font-weight: 600; color: var(--danger); }
+.hist-missing-sub { margin-top: 3px; font-size: 11px; color: var(--text-dim); }
+.hist-missing-list {
+  margin: 6px 0 8px;
+  padding-left: 16px;
+  max-height: 190px;
+  overflow: auto;
+  font-size: 11.5px;
+  color: var(--text);
+}
+.hist-missing-list li { line-height: 1.75; word-break: break-all; }
+.hist-more { color: var(--text-faint); list-style: none; margin-left: -14px; }
 
 .hist-foot { padding: 10px 6px; font-size: 10.5px; color: var(--text-faint); }
 
