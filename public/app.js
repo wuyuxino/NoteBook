@@ -5972,6 +5972,171 @@ if (el.btnEmoji) el.btnEmoji.addEventListener('click', () => toggleDrawer('emoji
     if (event.key === 'Escape' && !pop.hidden) closeCalc();
   });
 })();
+
+/* ================================================================
+ *  飘雪背景：canvas 粒子层。纯本地绘制（无图片、无第三方库），
+ *  盖在界面上方但不吃任何点击；颜色跟三套主题走，别处不用改
+ * ================================================================ */
+const SNOW_KEY = 'nb_snow';
+
+const snowState = {
+  on: false,
+  raf: 0,
+  last: 0,
+  tick: 0,
+  flakes: [],
+  w: 0,
+  h: 0,
+  dpr: 1,
+  skyGrad: null,
+  skyTheme: '',
+  skyH: 0,
+};
+
+// rgba 三元组：flake = 雪花本体，sky = 那层很淡的冷空气
+const SNOW_PALETTE = {
+  dark: { flake: '255,255,255', sky: '120,165,230' },
+  light: { flake: '126,146,176', sky: '150,196,236' },
+  paper: { flake: '255,252,246', sky: '236,222,200' },
+};
+
+function snowEls() {
+  return {
+    canvas: document.getElementById('snow-canvas'),
+    btn: document.getElementById('btn-snow'),
+  };
+}
+
+function snowColors() {
+  const theme = document.documentElement.dataset.theme || 'dark';
+  return SNOW_PALETTE[theme] || SNOW_PALETTE.dark;
+}
+
+// depth 0 = 近处：大、亮、落得快；depth 1 = 远处：小、淡、落得慢
+function snowSeed(anywhere) {
+  const depth = Math.random();
+  return {
+    x: Math.random() * (snowState.w || window.innerWidth),
+    y: anywhere ? Math.random() * (snowState.h || window.innerHeight) : -14,
+    r: 1.15 + depth * 2.2,
+    vy: (1.2 - depth * 0.8) * (0.7 + Math.random() * 0.55),
+    amp: (0.5 + Math.random() * 1.1) * (1 - depth * 0.55),
+    phase: Math.random() * Math.PI * 2,
+    speed: 0.5 + Math.random() * 0.8,
+    alpha: (0.9 - depth * 0.5) * (0.65 + Math.random() * 0.35),
+  };
+}
+
+function snowLayout() {
+  const { canvas } = snowEls();
+  if (!canvas) return;
+  snowState.dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  snowState.w = window.innerWidth;
+  snowState.h = window.innerHeight;
+  canvas.width = Math.round(snowState.w * snowState.dpr);
+  canvas.height = Math.round(snowState.h * snowState.dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(snowState.dpr, 0, 0, snowState.dpr, 0, 0);
+  // 密度跟着窗口面积走：约每 14000 平方像素一片，最多 200 片
+  const count = Math.min(200, Math.max(36, Math.round((snowState.w * snowState.h) / 14000)));
+  snowState.flakes = Array.from({ length: count }, () => snowSeed(true));
+  snowState.skyGrad = null;   // 尺寸变了，渐变要重建
+}
+
+// 那层"冷空气"渐变每帧都新建太浪费，按主题 + 高度缓存起来
+function snowSky(ctx) {
+  const theme = document.documentElement.dataset.theme || 'dark';
+  if (snowState.skyGrad && snowState.skyTheme === theme && snowState.skyH === snowState.h) {
+    return snowState.skyGrad;
+  }
+  const c = snowColors();
+  const g = ctx.createLinearGradient(0, 0, 0, snowState.h * 0.9);
+  g.addColorStop(0, `rgba(${c.sky},0.11)`);
+  g.addColorStop(0.55, `rgba(${c.sky},0.045)`);
+  g.addColorStop(1, `rgba(${c.sky},0)`);
+  snowState.skyGrad = g;
+  snowState.skyTheme = theme;
+  snowState.skyH = snowState.h;
+  return g;
+}
+
+function snowDraw(step, ctx) {
+  const { w, h, flakes } = snowState;
+  ctx.clearRect(0, 0, w, h);
+  const c = snowColors();
+
+  ctx.fillStyle = snowSky(ctx);
+  ctx.fillRect(0, 0, w, h);
+
+  const t = snowState.tick * 0.001;
+  for (const f of flakes) {
+    f.y += f.vy * step;
+    f.x += Math.sin(f.phase + t * f.speed) * f.amp * step;
+    if (f.y > h + 12) Object.assign(f, snowSeed(false));
+    if (f.x < -14) f.x = w + 10;
+    else if (f.x > w + 14) f.x = -10;
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(${c.flake},${f.alpha.toFixed(3)})`;
+    ctx.fill();
+  }
+}
+
+function snowLoop(now) {
+  if (!snowState.on) return;
+  const { canvas } = snowEls();
+  const ctx = canvas && canvas.getContext('2d');
+  const gap = now - snowState.last;
+  snowState.raf = requestAnimationFrame(snowLoop);
+  // 飘雪 30fps 就够顺，省下一半的整屏重绘
+  if (gap < 28) return;
+  const dt = Math.min(64, gap);
+  snowState.last = now;
+  snowState.tick += dt;
+  if (ctx) snowDraw(dt / 16.67, ctx);
+}
+
+function snowStart() {
+  if (snowState.raf) return;
+  snowState.last = 0;
+  snowState.raf = requestAnimationFrame(snowLoop);
+}
+
+function snowStop() {
+  if (snowState.raf) cancelAnimationFrame(snowState.raf);
+  snowState.raf = 0;
+  const { canvas } = snowEls();
+  const ctx = canvas && canvas.getContext('2d');
+  if (ctx) ctx.clearRect(0, 0, snowState.w, snowState.h);
+}
+
+function setSnow(on, { persist = true } = {}) {
+  const { canvas, btn } = snowEls();
+  if (!canvas || !btn) return;
+  snowState.on = !!on;
+  canvas.hidden = !on;
+  btn.classList.toggle('active', !!on);
+  if (persist) localStorage.setItem(SNOW_KEY, on ? '1' : '0');
+  if (on) {
+    snowLayout();
+    snowStart();
+  } else {
+    snowStop();
+  }
+}
+
+(function initSnow() {
+  const { canvas, btn } = snowEls();
+  if (!canvas || !btn) return;
+  btn.addEventListener('click', () => setSnow(!snowState.on));
+  window.addEventListener('resize', () => { if (snowState.on) snowLayout(); });
+  // 切到别的标签页就别 60fps 空转了
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) snowStop();
+    else if (snowState.on) snowStart();
+  });
+  setSnow(localStorage.getItem(SNOW_KEY) === '1', { persist: false });
+})();
 el.btnActivity.addEventListener('click', () => toggleDrawer('activity'));
 el.drawerClose.addEventListener('click', closeDrawer);
 
@@ -7224,6 +7389,7 @@ const PALETTE_COMMANDS = [
   { name: '整库备份（zip）', hint: '全部笔记 + 附件', run: () => downloadBackup() },
   { name: '快捷键面板', hint: 'Ctrl+/', run: () => openShortcuts() },
   { name: '切换主题（深 / 浅 / 暖纸）', hint: '主题', run: () => applyTheme(nextTheme()) },
+  { name: '飘雪背景（开 / 关）', hint: '主题', run: () => setSnow(!snowState.on) },
 ];
 
 let paletteIndex = 0;

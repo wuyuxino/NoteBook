@@ -1960,6 +1960,17 @@ details.fold[open] summary::before { transform: rotate(90deg); }
 .asset-all { flex: none; padding: 3px 9px; font-size: 11.5px; white-space: nowrap; }
 .asset-rename { flex: none; padding: 3px 9px; font-size: 11.5px; white-space: nowrap; }
 
+/* ---------- 飘雪背景 ---------- */
+.snow-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 45;            /* 飘在正文之上、抽屉与弹层之下 */
+  pointer-events: none;   /* 不挡任何点击 */
+}
+.icon-btn.active { color: var(--accent); }
+
 /* ---------- 计算器浮层 ---------- */
 .calc-pop {
   position: fixed;

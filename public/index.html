@@ -129,6 +129,14 @@
           </svg>
         </button>
         <button id="btn-trash" class="icon-btn" title="回收站">♻</button>
+        <button id="btn-snow" class="icon-btn" title="飘雪背景（开 / 关）">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/>
+            <path d="M12 7.2l2.2-2.2M12 7.2L9.8 5M12 16.8l2.2 2.2M12 16.8l-2.2 2.2"/>
+            <path d="M6.6 9.4l-3-.8M6.6 9.4l-.8-3M17.4 14.6l3 .8M17.4 14.6l.8 3"/>
+            <path d="M17.4 9.4l3-.8M17.4 9.4l.8-3M6.6 14.6l-3 .8M6.6 14.6l-.8 3"/>
+          </svg>
+        </button>
         <button id="btn-theme" class="icon-btn" title="切换主题（深 / 浅 / 暖纸）">◐</button>
       </div>
     </div>
@@ -411,6 +419,8 @@
   <div class="sketch-stage"><canvas id="sketch-canvas"></canvas></div>
   <div class="sketch-hint">按住鼠标左键随手画 · <kbd>Esc</kbd> 关闭 · 内容不保存，导出图片带走</div>
 </div>
+
+<canvas id="snow-canvas" class="snow-canvas" hidden></canvas>
 
 <div id="toast" class="toast" hidden></div>
 
