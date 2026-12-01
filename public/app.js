@@ -532,7 +532,7 @@ function codeBlockHtml(lang, code) {
     // 片段补一层基础外壳；本身已是完整 <html> 文档就原样用
     const framed = /<html[\s>]/i.test(code);
     const srcdoc = framed ? code
-      : '<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;box-sizing:border-box;font-family:Roboto,"PingFang SC","Segoe UI",Arial,sans-serif;}body{padding:12px;}</style></head><body>' + code + '</body></html>';
+      : '<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;box-sizing:border-box;overflow:hidden;font-family:Roboto,"PingFang SC","Segoe UI",Arial,sans-serif;}body{padding:12px;}</style></head><body>' + code + '</body></html>';
     return `<div class="code-block html-block">`
       + `<div class="code-head"><span class="code-lang">html</span>`
       + `<button type="button" class="html-toggle">源码</button>`
@@ -1594,14 +1594,14 @@ function scheduleMermaid() {
   mermaidTimer = setTimeout(renderMermaidInPreview, 140);
 }
 
-/** 记录已回写的高度，避免每轮把同一个值重复写进 style */
+/** 记录回写过的高度，仅用于调试对照 */
 const fittedFrames = new WeakMap();
 
+/** 写高度：当前实际高度已经等于目标就不写，其余情况一律写 —
+ *  这里必须"无条件写"，否则调用了压平测量后可能把框留在 0 高（表现出滚动条） */
 function setFrameHeight(frame, target) {
-  const prev = fittedFrames.get(frame);
-  if (prev === target) return;
-  if (Math.abs(Math.round(frame.getBoundingClientRect().height) - target) <= 1) { fittedFrames.set(frame, target); return; }
   fittedFrames.set(frame, target);
+  if (Math.abs(Math.round(frame.getBoundingClientRect().height) - target) <= 1) return;
   frame.style.height = target + 'px';
 }
 
@@ -1631,7 +1631,7 @@ function fitHtmlFrame(frame) {
         padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
       }
       const avail = Math.max(80, width - padX);
-      const target = Math.round(avail * vb[3] / vb[2]) + Math.round(padY) + 2;
+      const target = Math.round(avail * vb[3] / vb[2]) + Math.round(padY) + 6;
       setFrameHeight(frame, target);
       return;
     }
@@ -1640,15 +1640,19 @@ function fitHtmlFrame(frame) {
   // 量之前先把框压到 0 高：iframe 的视口高度会撑高 body.scrollHeight，
   // 不压平就永远只能读到"当前高度"，既没法收缩也没法判断真实内容高
   const keep = frame.style.height;
+  const keepMin = frame.style.minHeight;
   frame.style.height = '0px';
+  frame.style.minHeight = '0px';
   const h = measure();
+  frame.style.minHeight = keepMin;
   if (h <= 8) {
-    // 内容按 100% / 100vh 撑满，0 高度下量不到东西：给个基准高度，且此后不再增长
-    frame.style.height = keep || '300px';
-    if (!keep) fittedFrames.set(frame, 300);
+    // 内容按 100% / 100vh 撑满（或还没加载完），0 高度下量不到东西：给个基准高度
+    const restore = (keep && keep !== '0px') ? keep : '300px';
+    frame.style.height = restore;
+    fittedFrames.set(frame, parseInt(restore, 10) || 300);
     return;
   }
-  setFrameHeight(frame, h + 4);
+  setFrameHeight(frame, h + 6);
 }
 
 // 已挂过监听 / 已标记过的节点用 WeakSet 记，不写进 DOM 属性：
