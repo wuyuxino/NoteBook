@@ -1,0 +1,160 @@
+/* NoteBook 样式｜主题变量 / 基础 / 动效
+ * 原 style.css 第 1–158 行，按原顺序加载 */
+
+/* ================= 主题变量 ================= */
+:root {
+  color-scheme: dark;
+  --bg: #1e1e1e;
+  --bg-side: #262626;
+  --bg-input: #1b1b1b;
+  --bg-hover: #303030;
+  --bg-active: #37373d;
+  --border: #3a3a3a;
+  --border-soft: #303030;
+  --text: #dcddde;
+  --text-dim: #a2a2a7;
+  --text-faint: #6f6f76;
+  --accent: #8b7bf7;
+  --accent-soft: rgba(139, 123, 247, .16);
+  --danger: #f0645c;
+  --shadow: 0 8px 30px rgba(0, 0, 0, .45);
+  --popup-bg: #2b2b31;
+  --popup-shadow: 0 18px 50px rgba(0, 0, 0, .62), 0 0 0 1px rgba(255, 255, 255, .07);
+  /* 圆角档位：全局只这五档，别再随手写 px */
+  --r-xs: 2px;   /* 滚动条、分隔条这类 2–3px 的细指示 */
+  --r-sm: 4px;   /* kbd / code / 行内标记 / 小格子 */
+  --r-md: 8px;   /* 按钮、输入框、列表行、菜单项 */
+  --r-lg: 12px;  /* 弹层、抽屉、内容块卡片 */
+  --r-pill: 999px; /* 徽章、胶囊提示 */
+  /* 动效 */
+  --ease: cubic-bezier(.22, .61, .36, 1);
+  --dur: 150ms;
+  --mask: rgba(0, 0, 0, .58);
+  /* 正文排版：编辑器与预览共用，保证行节奏一致 */
+  --body-font-size: 14.5px;
+  --body-line-height: 1.78;
+  /* 代码高亮配色（暗色，One Dark 系） */
+  --code-kw: #c792ea;
+  --code-str: #a5d68a;
+  --code-num: #f78c6c;
+  --code-com: #6b7480;
+  --code-fn: #82aaff;
+  --code-var: #f07178;
+  --code-type: #ffcb6b;
+  --code-meta: #89ddff;
+  --code-tag: #f07178;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-side: #f6f6f8;
+  --bg-input: #ffffff;
+  --bg-hover: #ececf1;
+  --bg-active: #e5e4ee;
+  --border: #e2e2e7;
+  --border-soft: #ebebf0;
+  --text: #24242a;
+  --text-dim: #61616b;
+  --text-faint: #9b9ba4;
+  --accent: #6d5ce7;
+  --accent-soft: rgba(109, 92, 231, .12);
+  --danger: #d4463e;
+  --shadow: 0 8px 30px rgba(0, 0, 0, .12);
+  --popup-bg: #ffffff;
+  --popup-shadow: 0 18px 50px rgba(0, 0, 0, .2), 0 0 0 1px rgba(0, 0, 0, .05);
+  --mask: rgba(24, 24, 34, .42);
+  /* 代码高亮配色（浅色，GitHub Light 系） */
+  --code-kw: #cf222e;
+  --code-str: #0a6b20;
+  --code-num: #0550ae;
+  --code-com: #8b949e;
+  --code-fn: #6639ba;
+  --code-var: #953800;
+  --code-type: #0550ae;
+  --code-meta: #0a6b20;
+  --code-tag: #116329;
+}
+
+[data-theme="paper"] {
+  color-scheme: light;
+  --bg: #f4ecdc;
+  --bg-side: #ece1cc;
+  --bg-input: #f8f2e6;
+  --bg-hover: #e6d9bf;
+  --bg-active: #dfd0b2;
+  --border: #d9c9a8;
+  --border-soft: #e4d7bc;
+  --text: #3f3325;
+  --text-dim: #75654e;
+  --text-faint: #9a8a70;
+  --accent: #a86f32;
+  --accent-soft: rgba(168, 111, 50, .16);
+  --danger: #b5463a;
+  --shadow: 0 8px 30px rgba(90, 70, 40, .18);
+  --popup-bg: #fbf5e9;
+  --popup-shadow: 0 18px 50px rgba(90, 70, 40, .25), 0 0 0 1px rgba(90, 70, 40, .08);
+  --mask: rgba(50, 38, 20, .42);
+  /* 代码高亮配色（暖纸，暖色低饱和档） */
+  --code-kw: #9c4a1e;
+  --code-str: #5a7a2e;
+  --code-num: #a8641a;
+  --code-com: #8a7a60;
+  --code-fn: #7a5230;
+  --code-var: #a0522d;
+  --code-type: #8a6d1c;
+  --code-meta: #6b7a55;
+  --code-tag: #9c4a1e;
+}
+
+/* ================= 基础 ================= */
+* { box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+button { font-family: inherit; cursor: pointer; }
+input, textarea { font-family: inherit; color: inherit; }
+
+::selection { background: var(--accent-soft); }
+
+/* ================= 动效 ================= */
+@keyframes ln-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ln-pop {
+  from { opacity: 0; transform: translateY(8px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ln-slide-right {
+  from { opacity: 0; transform: translateX(26px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ln-zoom {
+  from { opacity: 0; transform: scale(.94); }
+  to { opacity: 1; transform: none; }
+}
+
+/* 滚动条 */
+* { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: var(--r-md);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background-clip: content-box; background-color: var(--text-faint); }
+::-webkit-scrollbar-track { background: transparent; }

@@ -5,7 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NoteBook</title>
 <link rel="icon" type="image/svg+xml" href="/logo.svg">
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/css/01-tokens.css">
+<link rel="stylesheet" href="/css/02-layout.css">
+<link rel="stylesheet" href="/css/03-preview.css">
+<link rel="stylesheet" href="/css/04-calendar.css">
+<link rel="stylesheet" href="/css/05-chrome.css">
+<link rel="stylesheet" href="/css/06-blocks.css">
+<link rel="stylesheet" href="/css/07-polish.css">
 <link rel="stylesheet" href="/vendor/katex/katex.min.css">
 </head>
 <body>
@@ -422,7 +428,7 @@
 
 <canvas id="snow-canvas" class="snow-canvas" hidden></canvas>
 
-<div id="toast" class="toast" hidden></div>
+<div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
 
 <div id="calc-pop" class="calc-pop" hidden>
   <div class="calc-head">
@@ -463,6 +469,17 @@
 <script src="/vendor/hljs-extra.min.js" defer></script>
 <script src="/vendor/mermaid.min.js" defer></script>
 <script src="/vendor/katex/katex.min.js" defer></script>
-<script src="/app.js" defer></script>
+<!-- 前端按功能拆成 11 个经典脚本，共享同一全局作用域，按顺序执行 -->
+<script src="/js/01-core.js" defer></script>
+<script src="/js/02-markdown.js" defer></script>
+<script src="/js/03-sidebar.js" defer></script>
+<script src="/js/04-notes.js" defer></script>
+<script src="/js/05-panels.js" defer></script>
+<script src="/js/06-assets-export.js" defer></script>
+<script src="/js/07-preview.js" defer></script>
+<script src="/js/08-tools.js" defer></script>
+<script src="/js/09-extras.js" defer></script>
+<script src="/js/10-layout.js" defer></script>
+<script src="/js/11-features.js" defer></script>
 </body>
 </html>

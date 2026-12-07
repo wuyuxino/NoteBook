@@ -1,0 +1,982 @@
+/* NoteBook 前端｜侧栏树 / 预览重建调度
+ * 原 app.js 第 1146–1935 行；经典脚本，与其它文件共享全局作用域 */
+
+'use strict';
+
+/* ================================================================
+ *  渲染侧栏 / 预览
+ * ================================================================ */
+
+/* ================================================================
+ *  侧栏树：知识库 → 分类 → 笔记
+ *  —— 目录结构即文件系统：顶层文件夹 = 知识库，子文件夹 = 分类
+ * ================================================================ */
+
+const noteBase = (id) => String(id || '').split('/').pop();
+
+/** 解析双链目标：先按完整 id 精确匹配，再按文件名（basename）兜底；找不到返回 null */
+function resolveNoteId(name) {
+  if (!name) return null;
+  const exact = state.notes.find((n) => n.id === name);
+  if (exact) return exact.id;
+  const byBase = state.notes.find((n) => noteBase(n.id) === name);
+  return byBase ? byBase.id : null;
+}
+const noteParent = (id) => (String(id || '').includes('/') ? id.slice(0, id.lastIndexOf('/')) : '');
+const folderParent = (pathStr) => noteParent(pathStr);
+
+function isOpen(path) {
+  return !state.collapsed.has(path);
+}
+
+/** 把某个分类及其所有上级展开 */
+function expandTo(path) {
+  if (!path) return;
+  let acc = '';
+  let changed = false;
+  for (const part of path.split('/')) {
+    acc = acc ? `${acc}/${part}` : part;
+    if (state.collapsed.has(acc)) {
+      state.collapsed.delete(acc);
+      changed = true;
+    }
+  }
+  if (changed) persistCollapsed();
+}
+
+function toggleFolder(path) {
+  if (state.collapsed.has(path)) state.collapsed.delete(path);
+  else state.collapsed.add(path);
+  persistCollapsed();
+}
+
+function collapseAllFolders() {
+  state.folders.forEach((f) => state.collapsed.add(f));
+  persistCollapsed();
+  renderList();
+}
+
+function expandAllFolders() {
+  state.collapsed.clear();
+  persistCollapsed();
+  renderList();
+}
+
+/** 按手动顺序表排序：表内条目按表序在前，未登记的回退默认序附后 */
+function sortByOrder(entries, parent, orderMap, keyOf, defaultSort) {
+  const rank = new Map((orderMap[parent] || []).map((id, i) => [id, i]));
+  const picked = entries.filter((e) => rank.has(keyOf(e)));
+  const rest = entries.filter((e) => !rank.has(keyOf(e)));
+  picked.sort((a, b) => rank.get(keyOf(a)) - rank.get(keyOf(b)));
+  rest.sort(defaultSort);
+  return [...picked, ...rest];
+}
+
+/** 由分类列表 + 笔记列表拼出树 */
+function buildTree(folders, notes) {
+  const root = { path: '', name: '', children: new Map(), notes: [], count: 0 };
+
+  function ensure(pathStr) {
+    let node = root;
+    const raw = String(pathStr || '');
+    if (!raw) return node;
+    let acc = '';
+    for (const part of raw.split('/')) {
+      if (!part) continue;
+      acc = acc ? `${acc}/${part}` : part;
+      if (!node.children.has(part)) {
+        node.children.set(part, { path: acc, name: part, children: new Map(), notes: [], count: 0 });
+      }
+      node = node.children.get(part);
+    }
+    return node;
+  }
+
+  for (const f of folders) ensure(f);
+  for (const note of notes) {
+    const parent = noteParent(note.id);
+    ensure(parent).notes.push(note);
+  }
+
+  function applyOrder(node) {
+    node.notes = sortByOrder(node.notes, node.path, state.order.notes, (n) => n.id, (a, b) => b.mtime - a.mtime);
+    const children = sortByOrder(
+      [...node.children.values()], node.path, state.order.folders,
+      (f) => f.path, (a, b) => a.name.localeCompare(b.name, 'zh')
+    );
+    node.children = new Map(children.map((f) => [f.name, f]));
+    for (const child of children) applyOrder(child);
+  }
+  applyOrder(root);
+
+  function count(node) {
+    let n = node.notes.length;
+    for (const child of node.children.values()) n += count(child);
+    node.count = n;
+    return n;
+  }
+  count(root);
+  return root;
+}
+
+/* ---------- 拖拽移动 / 同层排序 ---------- */
+
+function clearDropHint() {
+  for (const node of el.list.querySelectorAll('.drop-target,.drop-before,.drop-after')) {
+    node.classList.remove('drop-target', 'drop-before', 'drop-after');
+  }
+  el.list.classList.remove('root-target');
+}
+
+/** 跨层是否允许移入：分类不能塞进自己的子孙；笔记可移入任意分类 */
+function canMoveInto(drag, toFolder) {
+  if (!drag) return false;
+  if (drag.kind === 'note') return noteParent(drag.id) !== toFolder;
+  if (drag.id === toFolder) return false;
+  if (toFolder && toFolder.startsWith(`${drag.id}/`)) return false;
+  return folderParent(drag.id) !== toFolder;
+}
+
+/** 取某父级下全量条目当前顺序的 id（不受标签 / 搜索筛选影响） */
+function siblingsOf(kind, parent) {
+  if (kind === 'note') {
+    return sortByOrder(
+      state.notes.filter((n) => noteParent(n.id) === parent),
+      parent, state.order.notes, (n) => n.id, (a, b) => b.mtime - a.mtime
+    ).map((n) => n.id);
+  }
+  return sortByOrder(
+    state.folders.filter((f) => folderParent(f) === parent),
+    parent, state.order.folders, (f) => f, (a, b) => a.split('/').pop().localeCompare(b.split('/').pop(), 'zh')
+  );
+}
+
+async function saveOrder(kind, parent, ids) {
+  const res = await api('/api/order', jsonPost({ kind, parent, ids }));
+  if (res && res.order) state.order = res.order;
+}
+
+/** 同层拖拽：把 drag 插到目标条目的前 / 后 */
+async function reorderDrop(drag, tgt, mode) {
+  const { kind, parent } = drag;
+  const siblings = siblingsOf(kind, parent).filter((x) => x !== drag.id);
+  const idx = siblings.indexOf(tgt.id);
+  if (idx < 0) siblings.push(drag.id);
+  else siblings.splice(mode === 'before' ? idx : idx + 1, 0, drag.id);
+  try {
+    await saveOrder(kind, parent, siblings);
+    await refreshNotes();
+  } catch (err) {
+    toast(`排序失败：${err.message}`, true);
+  }
+}
+
+function attachDragSource(row, payload) {
+  row.draggable = true;
+  row.addEventListener('dragstart', (ev) => {
+    state.drag = payload;
+    row.classList.add('dragging');
+    try {
+      ev.dataTransfer.effectAllowed = 'move';
+      ev.dataTransfer.setData('text/plain', `${payload.kind}:${payload.id}`);
+    } catch { /* 部分浏览器只允许在 drop 时读 */ }
+  });
+  row.addEventListener('dragend', () => {
+    state.drag = null;
+    row.classList.remove('dragging');
+    clearDropHint();
+  });
+}
+
+function attachDropTarget(row, targetInfo) {
+  let mode = null; // 'into' | 'before' | 'after'
+  row.addEventListener('dragover', (ev) => {
+    if (!state.drag) return;
+    ev.stopPropagation();
+    const drag = state.drag;
+    const tgt = targetInfo();
+    if (drag.kind === tgt.kind && drag.id === tgt.id) { clearDropHint(); mode = null; return; }
+    // 分类不能塞进自己的子孙
+    if (drag.kind === 'folder' && tgt.kind === 'folder' && tgt.id && tgt.id.startsWith(`${drag.id}/`)) {
+      clearDropHint(); mode = null; return;
+    }
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+    clearDropHint();
+    if (drag.parent === tgt.parent) {
+      const rect = row.getBoundingClientRect();
+      const before = ev.clientY - rect.top < rect.height / 2;
+      mode = before ? 'before' : 'after';
+      row.classList.add(before ? 'drop-before' : 'drop-after');
+    } else {
+      const toFolder = tgt.kind === 'folder' ? tgt.id : tgt.parent;
+      if (!canMoveInto(drag, toFolder)) { mode = null; return; }
+      mode = 'into';
+      row.classList.add('drop-target');
+    }
+  });
+
+  row.addEventListener('drop', (ev) => {
+    if (!state.drag) return;
+    ev.stopPropagation();
+    ev.preventDefault();
+    const drag = state.drag;
+    const tgt = targetInfo();
+    clearDropHint();
+    if (mode === 'into') {
+      handleDrop(drag, tgt.kind === 'folder' ? tgt.id : tgt.parent);
+    } else if (mode) {
+      reorderDrop(drag, tgt, mode);
+    }
+    mode = null;
+  });
+}
+
+/** 拖到某处后：调接口移动，再把当前打开的笔记路径同步过来 */
+async function handleDrop(drag, toFolder) {
+  const where = toFolder || '未分类';
+  try {
+    if (drag.kind === 'note') {
+      const res = await api('/api/note/move', jsonPost({ id: drag.id, toFolder }));
+      if (state.currentId === drag.id) {
+        state.currentId = res.id;
+        localStorage.setItem(LS.last, res.id);
+        el.noteName.value = noteBase(res.id);
+      }
+      if (state.selectedFolder === noteParent(drag.id)) state.selectedFolder = toFolder;
+      expandTo(toFolder);
+      await refreshNotes();
+      toast(`已移动到「${where}」${linksTail(res)}`);
+    } else {
+      const res = await api('/api/folder/move', jsonPost({ path: drag.id, toFolder }));
+      if (state.currentId && state.currentId.startsWith(`${drag.id}/`)) {
+        state.currentId = res.path + state.currentId.slice(drag.id.length);
+        localStorage.setItem(LS.last, state.currentId);
+        el.noteName.value = noteBase(state.currentId);
+      }
+      if (state.selectedFolder === drag.id || state.selectedFolder.startsWith(`${drag.id}/`)) {
+        state.selectedFolder = res.path + state.selectedFolder.slice(drag.id.length);
+      } else {
+        state.selectedFolder = res.path;
+      }
+      expandTo(res.path);
+      await refreshNotes();
+      toast(`分类已移动到「${where}」${linksTail(res)}`);
+    }
+  } catch (err) {
+    toast(`移动失败：${err.message}`, true);
+  }
+}
+
+function noteRow(note, depth) {
+  const row = document.createElement('div');
+  row.className = 'note-item tree-note' + (note.id === state.currentId ? ' active' : '');
+  row.dataset.id = note.id;
+  row.title = note.id;
+  row.style.paddingLeft = `${10 + depth * 16}px`;
+  if (depth > 0) {
+    row.classList.add('has-guide');
+    row.style.setProperty('--guide', `${11 + (depth - 1) * 16}px`);
+  }
+
+  const title = document.createElement('div');
+  title.className = 'note-item-title';
+  title.textContent = noteBase(note.id);
+
+  const meta = document.createElement('div');
+  meta.className = 'note-item-meta';
+  meta.textContent = `${fmtTime(note.mtime)} · ${note.size} 字`;
+
+  const star = document.createElement('button');
+  star.type = 'button';
+  star.className = 'star-btn' + (isStarred(note.id) ? ' on' : '');
+  star.title = isStarred(note.id) ? '取消收藏' : '收藏';
+  star.textContent = isStarred(note.id) ? '★' : '☆';
+  star.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    toggleStar(note.id);
+    star.classList.toggle('on');
+    star.textContent = isStarred(note.id) ? '★' : '☆';
+    star.title = isStarred(note.id) ? '取消收藏' : '收藏';
+    if (drawerMode === 'stars') renderStars();
+  });
+
+  row.append(title, meta, star);
+
+  if (note.tags && note.tags.length) {
+    const tagWrap = document.createElement('div');
+    tagWrap.className = 'note-item-tags';
+    for (const tag of note.tags.slice(0, 3)) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'note-tag' + (tag.toLowerCase() === state.activeTag.toLowerCase() ? ' active' : '');
+      chip.textContent = `#${tag}`;
+      chip.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        state.activeTag = state.activeTag === tag ? '' : tag;
+        renderTags();
+        renderList();
+      });
+      tagWrap.appendChild(chip);
+    }
+    row.appendChild(tagWrap);
+  }
+
+  row.addEventListener('click', (ev) => {
+    // Ctrl/⌘ 点＝逐个加减选，Shift 点＝从上一个锚点连选一段
+    if (ev.ctrlKey || ev.metaKey) {
+      ev.preventDefault();
+      toggleSel(note.id);
+      return;
+    }
+    if (ev.shiftKey) {
+      ev.preventDefault();
+      selectRangeTo(note.id);
+      return;
+    }
+    if (state.sel.size) clearSel();
+    openNote(note.id);
+  });
+
+  row.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    openNoteMenu(note.id, ev.clientX, ev.clientY);
+  });
+
+  const np = noteParent(note.id);
+  attachDragSource(row, { kind: 'note', id: note.id, parent: np });
+  attachDropTarget(row, () => ({ kind: 'note', id: note.id, parent: np }));
+  return row;
+}
+
+function folderRow(node, depth, frag) {
+  const open = isOpen(node.path);
+  const row = document.createElement('div');
+  row.className = 'tree-row'
+    + (open ? ' open' : '')
+    + (depth === 0 ? ' kb' : '')
+    + (node.path === state.selectedFolder ? ' selected' : '');
+  row.style.paddingLeft = `${4 + depth * 16}px`;
+  row.dataset.path = node.path;
+  if (depth > 0) {
+    row.classList.add('has-guide');
+    row.style.setProperty('--guide', `${11 + (depth - 1) * 16}px`);
+  }
+
+  const arrow = document.createElement('span');
+  arrow.className = 'tree-arrow';
+  arrow.textContent = '▸';
+
+  const icon = document.createElement('span');
+  icon.className = 'tree-icon';
+  icon.textContent = depth === 0 ? '📚' : '📁';
+
+  const name = document.createElement('span');
+  name.className = 'tree-name';
+  name.textContent = node.name;
+  name.title = node.path;
+
+  const cnt = document.createElement('span');
+  cnt.className = 'tree-count';
+  cnt.textContent = node.count || '';
+
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'tree-add';
+  add.textContent = '＋';
+  add.title = '在此分类下新建笔记';
+  add.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    createNote({ folder: node.path });
+  });
+
+  row.append(arrow, icon, name, cnt, add);
+
+  row.addEventListener('click', () => {
+    state.selectedFolder = node.path;
+    toggleFolder(node.path);
+    renderList();
+  });
+
+  row.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    state.selectedFolder = node.path;
+    openFolderMenu(node.path, ev.clientX, ev.clientY);
+  });
+
+  const fp = folderParent(node.path);
+  attachDragSource(row, { kind: 'folder', id: node.path, parent: fp });
+  attachDropTarget(row, () => ({ kind: 'folder', id: node.path, parent: fp }));
+
+  frag.appendChild(row);
+
+  if (!open) return;
+  for (const child of node.children.values()) {
+    folderRow(child, depth + 1, frag);
+  }
+  for (const note of node.notes) frag.appendChild(noteRow(note, depth + 1));
+}
+
+function setDocTitle(id) {
+  document.title = id ? noteBase(id) : 'NoteBook';
+}
+
+async function refreshTags() {
+  try {
+    const res = await api('/api/tags');
+    state.tags = Array.isArray(res) ? res : [];
+    if (state.activeTag && !state.tags.some((t) => t.tag.toLowerCase() === state.activeTag.toLowerCase())) {
+      state.activeTag = '';
+    }
+    renderTags();
+  } catch { /* 标签刷新失败不影响主流程 */ }
+}
+
+function renderTags() {
+  const active = state.activeTag.toLowerCase();
+  el.tagList.textContent = '';
+  if (!state.tags.length) {
+    el.tagPanel.hidden = true;
+    return;
+  }
+  el.tagPanel.hidden = false;
+  const frag = document.createDocumentFragment();
+  for (const t of state.tags) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'tag-chip' + (t.tag.toLowerCase() === active ? ' active' : '');
+    chip.title = `按 #${t.tag} 筛选；再次点击取消`;
+    const label = document.createElement('span');
+    label.className = 'tag-chip-label';
+    label.textContent = `#${t.tag}`;
+    const cnt = document.createElement('span');
+    cnt.className = 'tag-chip-count';
+    cnt.textContent = t.count;
+    chip.append(label, cnt);
+    chip.addEventListener('click', () => {
+      state.activeTag = state.activeTag === t.tag ? '' : t.tag;
+      renderTags();
+      renderList();
+    });
+    frag.appendChild(chip);
+  }
+  el.tagList.appendChild(frag);
+}
+
+function renderList() {
+  const q = el.search.value.trim().toLowerCase();
+  const active = state.activeTag.toLowerCase();
+  const items = state.notes.filter((n) => {
+    if (q && !n.id.toLowerCase().includes(q) && !(n.preview || '').toLowerCase().includes(q)) return false;
+    if (active && !(n.tags || []).some((t) => t.toLowerCase() === active)) return false;
+    return true;
+  });
+
+  const tree = buildTree(state.folders, items);
+
+  el.list.textContent = '';
+  if (items.length || tree.children.size) {
+    el.listEmpty.hidden = true;
+  } else {
+    el.listEmpty.hidden = false;
+    if (!state.notes.length && !state.folders.length) {
+      el.listEmpty.textContent = '还没有笔记，点左上角 ＋ 新建';
+    } else if (state.activeTag) {
+      el.listEmpty.textContent = `#${state.activeTag} 下没有笔记，再点一次标签取消筛选`;
+    } else {
+      el.listEmpty.textContent = '没有匹配的笔记';
+    }
+  }
+
+  const frag = document.createDocumentFragment();
+  // 没有归类的笔记放最上面，下面才是知识库树
+  for (const note of tree.notes) frag.appendChild(noteRow(note, 0));
+  for (const child of tree.children.values()) {
+    folderRow(child, 0, frag);
+  }
+  el.list.appendChild(frag);
+
+  el.noteCount.textContent = state.activeTag
+    ? `${items.length} / ${state.notes.length} 篇`
+    : `${state.notes.length} 篇`;
+  syncSelAfterRender();
+  setDocTitle(state.currentId);
+}
+
+/* ================================================================
+ *  侧栏多选 + 批量操作
+ * ================================================================ */
+
+function selAliveIds() {
+  const alive = new Set(state.notes.map((n) => n.id));
+  for (const id of [...state.sel]) if (!alive.has(id)) state.sel.delete(id);
+  return [...state.sel];
+}
+
+function toggleSel(id) {
+  if (state.sel.has(id)) state.sel.delete(id);
+  else state.sel.add(id);
+  state.selAnchor = id;
+  paintSel();
+}
+
+function selectRangeTo(id) {
+  const ids = state.notes.map((n) => n.id);
+  const a = ids.indexOf(state.selAnchor);
+  const b = ids.indexOf(id);
+  if (a < 0 || b < 0) {
+    toggleSel(id);
+    return;
+  }
+  const [lo, hi] = a < b ? [a, b] : [b, a];
+  for (let i = lo; i <= hi; i += 1) state.sel.add(ids[i]);
+  state.selAnchor = id;
+  paintSel();
+}
+
+function clearSel() {
+  if (!state.sel.size) return;
+  state.sel.clear();
+  state.selAnchor = null;
+  paintSel();
+}
+
+function paintSel() {
+  for (const row of el.list.querySelectorAll('.note-item')) {
+    row.classList.toggle('sel', state.sel.has(row.dataset.id));
+  }
+  renderSelBar();
+}
+
+/** 列表重建后：清掉已不存在的选中项，把高亮和计数补回去 */
+function syncSelAfterRender() {
+  selAliveIds();
+  paintSel();
+}
+
+function selBar() {
+  let bar = document.getElementById('sel-bar');
+  if (bar) return bar;
+  bar = document.createElement('div');
+  bar.id = 'sel-bar';
+  bar.className = 'sel-bar';
+  bar.hidden = true;
+  bar.setAttribute('role', 'toolbar');
+  bar.setAttribute('aria-label', '批量操作');
+  bar.innerHTML = '<span class="sel-count" aria-live="polite"></span>'
+    + '<button type="button" data-batch="move" title="移动到某个分类">移动到…</button>'
+    + '<button type="button" data-batch="tag" title="给每篇追加一个 #标签">加标签</button>'
+    + '<button type="button" data-batch="del" class="danger" title="移到回收站">删除</button>'
+    + '<button type="button" data-batch="clear" class="ghost">取消</button>';
+  bar.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-batch]');
+    if (!btn) return;
+    ev.stopPropagation();
+    onSelAction(btn.dataset.batch);
+  });
+  document.body.appendChild(bar);
+  return bar;
+}
+
+function renderSelBar() {
+  const bar = selBar();
+  const n = state.sel.size;
+  bar.hidden = n === 0;
+  if (n) bar.querySelector('.sel-count').textContent = `已选 ${n} 篇`;
+}
+
+async function onSelAction(act) {
+  const ids = [...state.sel];
+  if (!ids.length) return;
+  if (act === 'clear') { clearSel(); return; }
+  if (act === 'del') {
+    if (!window.confirm(`确定删除这 ${ids.length} 篇吗？\n\n都会被移到 notes\\.trash 回收站，可以手动找回。`)) return;
+    let ok = 0;
+    let fail = 0;
+    await flushSave();
+    for (const id of ids) {
+      try {
+        await api(`/api/note?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+        ok += 1;
+        if (id === state.currentId) {
+          state.currentId = null;
+          state.editSeq = 0;
+          state.savedSeq = 0;
+          localStorage.removeItem(LS.last);
+          showWorkspace(false);
+        }
+      } catch { fail += 1; }
+    }
+    state.sel.clear();
+    await refreshNotes();
+    toast(`已删除 ${ok} 篇${fail ? `，${fail} 篇失败` : ''}`);
+    return;
+  }
+  if (act === 'move') {
+    const target = await askText({
+      title: `把 ${ids.length} 篇移动到哪里？`,
+      value: '',
+      hint: '填分类路径（如 智慧转播/激光测距）；填 / 表示根目录',
+      okText: '移动',
+    });
+    if (target === null) return;
+    const to = target.trim() === '/' ? '' : target.trim();
+    let ok = 0;
+    let fail = 0;
+    let links = 0;
+    await flushSave();
+    for (const id of ids) {
+      try {
+        const res = await api('/api/note/move', jsonPost({ id, toFolder: to }));
+        ok += 1;
+        links += res.links || 0;
+        if (state.currentId === id && res.id) state.currentId = res.id;
+      } catch { fail += 1; }
+    }
+    state.sel.clear();
+    await refreshNotes();
+    toast(`已移动 ${ok} 篇到「${to || '根目录'}」${fail ? `，${fail} 篇失败` : ''}${links ? `，同步 ${links} 处双链` : ''}`);
+    return;
+  }
+  if (act === 'tag') {
+    const raw = await askText({
+      title: `给 ${ids.length} 篇加标签`,
+      value: '',
+      hint: '标签名，不用带 #；已有的会跳过',
+      okText: '添加',
+    });
+    if (raw === null) return;
+    const tag = raw.trim().replace(/^#+/, '');
+    if (!tag) return;
+    await flushSave();
+    try {
+      const res = await api('/api/notes/tag', jsonPost({ ids, tag }));
+      state.sel.clear();
+      await refreshNotes();
+      // 当前笔记被改过就重载一次，别让编辑器里还是旧正文
+      if (res.changed && res.changed.includes(state.currentId)) {
+        const data = await api(`/api/note?id=${encodeURIComponent(state.currentId)}`);
+        el.editor.value = data.content;
+        state.fileStat = { mtime: data.mtime };
+        state.editSeq = 0;
+        state.savedSeq = 0;
+        renderPreview(true);
+        updateWordCount();
+      }
+      toast(`已给 ${res.ok} 篇加上 #${tag}${res.skipped ? `，${res.skipped} 篇本来就有` : ''}${res.failed ? `，${res.failed} 篇失败` : ''}`);
+    } catch (err) {
+      toast(`加标签失败：${err.message}`, true);
+    }
+  }
+}
+
+// Esc 取消多选（其它面板自己也会处理 Esc，这里只在有选中时动手）
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && state.sel.size) clearSel();
+});
+
+/* 拖到列表空白处 = 移到根目录（未分类） */
+el.list.addEventListener('dragover', (ev) => {
+  if (!canDrop(state.drag, '')) return;
+  ev.preventDefault();
+  ev.dataTransfer.dropEffect = 'move';
+  if (!el.list.classList.contains('root-target')) {
+    clearDropHint();
+    el.list.classList.add('root-target');
+  }
+});
+
+el.list.addEventListener('dragleave', (ev) => {
+  if (!el.list.contains(ev.relatedTarget)) el.list.classList.remove('root-target');
+});
+
+el.list.addEventListener('drop', (ev) => {
+  if (!canDrop(state.drag, '')) return;
+  ev.preventDefault();
+  clearDropHint();
+  handleDrop(state.drag, '');
+});
+
+let mermaidThemeApplied = null;
+let mermaidTimer = null;
+
+function mermaidThemeName() {
+  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default';
+}
+
+function ensureMermaidInit() {
+  if (window.mermaidReady) return true;
+  if (!window.mermaid || typeof window.mermaid.run !== 'function') return false;
+  const theme = mermaidThemeName();
+  try {
+    window.mermaid.initialize({
+      startOnLoad: false,
+      theme,
+      securityLevel: 'strict',
+      suppressErrors: true,
+      fontFamily: '-apple-system, "Segoe UI", "Microsoft YaHei", sans-serif',
+    });
+  } catch {
+    return false;
+  }
+  mermaidThemeApplied = theme;
+  window.mermaidReady = true;
+  return true;
+}
+
+/** 只画还没画过的图。已渲染的节点由 patchPreview 保留，重跑会让整张 SVG 闪一下 */
+function renderMermaidInPreview() {
+  const nodes = Array.from(el.preview.querySelectorAll('.mermaid'))
+    .filter((n) => !n.getAttribute('data-processed'));
+  if (!nodes.length) return;
+  if (!ensureMermaidInit()) return;
+  try {
+    window.mermaid.run({ nodes }).catch(() => {});
+  } catch { /* 渲染失败时保留源码 */ }
+}
+
+/** 打字时不断重置，停手 140ms 才真正画图，避免每敲一个字都重排 */
+function scheduleMermaid() {
+  if (!el.preview.querySelector('.mermaid')) return;
+  clearTimeout(mermaidTimer);
+  mermaidTimer = setTimeout(renderMermaidInPreview, 140);
+}
+
+/** 记录回写过的高度，仅用于调试对照 */
+const fittedFrames = new WeakMap();
+
+/** 写高度：当前实际高度已经等于目标就不写，其余情况一律写 —
+ *  这里必须"无条件写"，否则调用了压平测量后可能把框留在 0 高（表现出滚动条） */
+function setFrameHeight(frame, target) {
+  fittedFrames.set(frame, target);
+  if (Math.abs(Math.round(frame.getBoundingClientRect().height) - target) <= 1) return;
+  frame.style.height = target + 'px';
+}
+
+/** 单个 HTML 沙箱 iframe：按内部内容高度回写，避免出现大片空白或内部滚动条。
+ *  注意两个坑：
+ *  1) 内容若是单一带 viewBox 的 SVG（width:100%），它的高度本来就由容器决定，
+ *     直接读 scrollHeight 会读到"容器高度"，再 height = h + 4 就成了每轮 +4 的无限拉长；
+ *     这类内容按 viewBox 宽高比 + 实际宽度算高度。
+ *  2) 其它 height:100% / 100vh 内容同理，量出的高度≈容器高度时一律不再往上加。 */
+function fitHtmlFrame(frame) {
+  const doc = frame.contentDocument;
+  if (!doc) return;
+  const measure = () => Math.max(
+    doc.body ? doc.body.scrollHeight : 0,
+    doc.documentElement ? doc.documentElement.scrollHeight : 0,
+  );
+
+  const svg = doc.querySelector('svg[viewBox]');
+  const width = Math.round(frame.clientWidth);
+  if (svg && width > 0) {
+    const vb = String(svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    if (vb.length === 4 && vb[2] > 0 && vb[3] > 0) {
+      let padX = 24, padY = 24;
+      if (doc.body) {
+        const cs = getComputedStyle(doc.body);
+        padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+        padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      }
+      const avail = Math.max(80, width - padX);
+      const target = Math.round(avail * vb[3] / vb[2]) + Math.round(padY) + 6;
+      setFrameHeight(frame, target);
+      return;
+    }
+  }
+
+  // 量之前先把框压到 0 高：iframe 的视口高度会撑高 body.scrollHeight，
+  // 不压平就永远只能读到"当前高度"，既没法收缩也没法判断真实内容高
+  const keep = frame.style.height;
+  const keepMin = frame.style.minHeight;
+  frame.style.height = '0px';
+  frame.style.minHeight = '0px';
+  const h = measure();
+  frame.style.minHeight = keepMin;
+  if (h <= 8) {
+    // 内容按 100% / 100vh 撑满（或还没加载完），0 高度下量不到东西：给个基准高度
+    const restore = (keep && keep !== '0px') ? keep : '300px';
+    frame.style.height = restore;
+    fittedFrames.set(frame, parseInt(restore, 10) || 300);
+    return;
+  }
+  setFrameHeight(frame, h + 6);
+}
+
+// 已挂过监听 / 已标记过的节点用 WeakSet 记，不写进 DOM 属性：
+// 任何写进 DOM 的标记都会进 outerHTML，让 nodeSig 永远对不上，从而整段重建
+const hookedFrames = new WeakSet();
+const hookedFolds = new WeakSet();
+
+/** 给预览里所有 HTML iframe 挂高度自适应；已挂过的只重量一次高度，不重建 iframe */
+function setupHtmlFrames() {
+  Array.from(el.preview.querySelectorAll('.html-frame')).forEach((frame) => {
+    if (!hookedFrames.has(frame)) {
+      hookedFrames.add(frame);
+      frame.addEventListener('load', () => {
+        fitHtmlFrame(frame);
+        setTimeout(() => fitHtmlFrame(frame), 200);
+      }, { once: true });
+    }
+    fitHtmlFrame(frame);
+  });
+}
+
+/** 折叠标题文字：单独挂编辑入口，阻止冒泡到 summary，避免抢走原生展开 / 收起 */
+function setupFoldTitleHooks() {
+  Array.from(el.preview.querySelectorAll('.fold-title-text')).forEach((span) => {
+    if (hookedFolds.has(span)) return;
+    hookedFolds.add(span);
+    span.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      startInlineEdit(span);
+    });
+  });
+}
+
+function markBlockImages() {
+  for (const p of el.preview.querySelectorAll('p')) {
+    const imgs = p.querySelectorAll(':scope > img');
+    if (!imgs.length) continue;
+    // 段落去掉图片后没有可见文本，才算独立成段的图
+    if (!p.textContent.trim()) imgs.forEach((i) => i.classList.add('img-block'));
+  }
+}
+
+/** 块签名：长度 + 首尾片段，够判"这块没变"，又不用比对整段 outerHTML。
+ *  html / mermaid 块用源码签名 —— 它们的 DOM 里带运行时状态（iframe 高度、渲染出的 SVG、
+ *  源码/预览切换的 hidden），拿 outerHTML 比会永远对不上，导致每次输入都重建、iframe 重载闪烁。 */
+function nodeSig(node) {
+  const cls = node.classList;
+  if (cls && (cls.contains('html-block') || cls.contains('mermaid-block'))) {
+    const src = node.querySelector('.html-src code, .mermaid-src');
+    if (src) {
+      const t = src.textContent || '';
+      return `src|${t.length}|${t}`;
+    }
+  }
+  let s = node.outerHTML || '';
+  s = s.replace(/ style="height:[^"]*"/g, '');          // iframe 量出来的高度
+  s = s.replace(/ data-processed="[^"]*"/g, '');        // mermaid 渲染标记
+  return s.length + '|' + s.slice(0, 96) + '|' + s.slice(-96);
+}
+
+/** 按块增量更新预览：只重建真正变了的块，其余节点原地保留。
+ *  全量 innerHTML 重建会让 html iframe 重新加载、图片重新解码、表格重新排版，
+ *  连续输入时右侧就会一直闪。 */
+function patchPreview(nextHtml) {
+  // 图片段落的 img-block 是渲染后补加的 class，会写进 outerHTML；比对前先摘掉，
+  // 否则每段带图的段落每次都被判成"变了"，图也跟着重新解码闪一下
+  el.preview.querySelectorAll('img.img-block').forEach((img) => img.classList.remove('img-block'));
+  const oldNodes = Array.from(el.preview.children);
+  const tpl = document.createElement('template');
+  tpl.innerHTML = nextHtml;
+  const nextNodes = Array.from(tpl.content.children);
+
+  // 先吃掉相同的前缀，再吃相同的后缀，只重建中间那段
+  let p = 0;
+  const minLen = Math.min(oldNodes.length, nextNodes.length);
+  while (p < minLen && nodeSig(oldNodes[p]) === nodeSig(nextNodes[p])) p += 1;
+  if (p === oldNodes.length && p === nextNodes.length) return;   // 整篇没变
+
+  let s = 0;
+  while (s < oldNodes.length - p && s < nextNodes.length - p
+    && nodeSig(oldNodes[oldNodes.length - 1 - s]) === nodeSig(nextNodes[nextNodes.length - 1 - s])) {
+    s += 1;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (let i = p; i < nextNodes.length - s; i += 1) frag.appendChild(nextNodes[i]);
+  const anchorNode = oldNodes[p] || null;
+  if (anchorNode) el.preview.insertBefore(frag, anchorNode);
+  else el.preview.appendChild(frag);
+  for (let i = p; i < oldNodes.length - s; i += 1) oldNodes[i].remove();
+}
+
+function renderPreview(full = false) {
+  if (blockEditState || cellEditState || inlineEditState) return;   // 正在就地编辑时不要重绘，否则编辑框会被冲掉
+  knownNotes = new Set();
+  for (const n of state.notes) { knownNotes.add(n.id); knownNotes.add(noteBase(n.id)); }
+  if (state.currentId) { knownNotes.add(state.currentId); knownNotes.add(noteBase(state.currentId)); }
+  // 重绘前记住"视口顶部第一个块的文本 + 偏移"，重绘后按这块把它对齐回去。
+  // 比例恢复在长文里误差会被 scrollHeight 放大（单次可偏出几百像素，看着像"跳到了某个标题"），
+  // 用文本锚定能钉住用户正在看的那一块；锚点失效时再退回比例。
+  const anchor = capturePreviewAnchor();
+  const ratio = scrollRatioOf(el.previewPane);
+  const html = mdToHtml(el.editor.value);
+  if (full || searchQuery) {
+    // 换笔记、换主题、搜索高亮时 DOM 里带额外状态，签名不可比，走整篇重建
+    el.preview.innerHTML = html;
+  } else {
+    patchPreview(html);
+  }
+  scheduleMermaid();
+  setupHtmlFrames();
+  setupFoldTitleHooks();
+  markBlockImages();
+  markMissingMedia();
+  if (state.calZoomLine !== null) syncCalZoom();
+  if (searchQuery) highlightPreviewQuery(false);
+  // 恢复期间冻结联动，恢复动作本身触发的 scroll 事件不再回写编辑器
+  scrollSyncUntil = Date.now() + 150;
+  requestAnimationFrame(() => {
+    if (!restorePreviewAnchor(anchor)) applyScrollRatio(el.previewPane, ratio);
+    scrollSyncUntil = Date.now() + 200;
+  });
+}
+
+/** 按 300 字/分钟估算阅读时长 */
+function fmtReadTime(count) {
+  if (!count) return '';
+  const min = count / 300;
+  if (min < 1) return '约 1 分钟';
+  if (min < 60) return `约 ${Math.round(min)} 分钟`;
+  const h = Math.floor(min / 60);
+  const m = Math.round(min % 60);
+  return `约 ${h} 小时${m ? ` ${m} 分` : ''}`;
+}
+
+function updateWordCount() {
+  const count = el.editor.value.replace(/\s/g, '').length;
+  el.wordCount.textContent = `${count} 字`;
+  const rt = fmtReadTime(count);
+  el.readTime.hidden = !rt;
+  el.readTime.textContent = rt ? `· ${rt}` : '';
+}
+
+function schedulePreview() {
+  clearTimeout(state.previewTimer);
+  state.previewTimer = setTimeout(renderPreview, 90);
+}
+
+function showWorkspace(show) {
+  el.welcome.hidden = show;
+  el.workspace.hidden = !show;
+}
+
+/** 统一的"内容变更"入口（键盘输入与程序修改共用） */
+function markEdited() {
+  if (!state.currentId) return;
+  state.editSeq += 1;
+  lastEditAt = Date.now();
+  setStatus('编辑中…', 'dirty');
+  updateWordCount();
+  schedulePreview();
+  // 预览重绘完再跟随，否则刚滚好又被重绘的锚点还原改回去
+  scheduleCursorFollow(160);
+  scheduleSave();
+}
+
+/** 程序化改写正文并保持光标位置 */
+function applyText(newValue, caret) {
+  el.editor.value = newValue;
+  if (Array.isArray(caret)) {
+    el.editor.setSelectionRange(caret[0], caret[1]);
+  } else if (typeof caret === 'number') {
+    el.editor.setSelectionRange(caret, caret);
+  }
+  markEdited();
+}

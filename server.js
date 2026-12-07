@@ -18,7 +18,10 @@ const { exec } = require('child_process');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const NOTES_DIR = path.join(ROOT, 'notes');
+// 允许测试把笔记目录指到临时目录，避免碰真实笔记（正常启动时走默认值）
+const NOTES_DIR = process.env.NOTEBOOK_NOTES_DIR
+  ? path.resolve(process.env.NOTEBOOK_NOTES_DIR)
+  : path.join(ROOT, 'notes');
 const TRASH_DIR = path.join(NOTES_DIR, '.trash');
 const ASSETS_DIR = path.join(NOTES_DIR, 'assets');
 const ORDER_FILE = path.join(NOTES_DIR, '.order.json');
@@ -852,8 +855,10 @@ async function buildGraph() {
 
 /* ---------- 孤儿附件：未被任何现存 / 回收站笔记引用的 assets 文件 ---------- */
 // 文件名允许中文等非 ASCII 字符（附件可改成「说明书封面.pdf」这种可读名），
-// 但不能含右括号 / 空白 / 引号 / 尖括号 / 反引号 / 反斜杠——这些是 md 链接里的边界
-const ASSET_REF_RE = /(?:^|[/\s("'(`])assets\/([^)\s"'<`\\]+)/g;
+// 但不能含右括号 / 空白 / 引号 / 尖括号 / 反引号 / 反斜杠——这些是 md 链接里的边界。
+// 左边界只要不是字母 / 数字 / 下划线 / 点 / 连字符即可：这样 `xassets/` 不会误命中，
+// 而「见：assets/图.png」「中文前缀assets/图.png」这类写法也能认出来。
+const ASSET_REF_RE = /(?:^|[^A-Za-z0-9._-])assets\/([^)\s"'<`\\]+)/g;
 
 function collectAssetRefs(content, used, id) {
   ASSET_REF_RE.lastIndex = 0;
@@ -982,6 +987,83 @@ async function replaceAssetRefs(oldName, newName) {
     }
   }
   return touched;
+}
+
+/** 把一组 [[老目标]] → [[新目标]] 的规则应用到全库正文（含回收站，跳过 .history）。
+ *  rules: [[from, to], ...]；返回 { count, touched }。 */
+async function applyWikiRules(rules) {
+  const list = (rules || []).filter(([from, to]) => from && to && from !== to);
+  if (!list.length) return { count: 0, touched: [] };
+  const compiled = list.map(([from, to]) => ({
+    re: new RegExp(`\\[\\[\\s*${escapeRe(from)}\\s*\\]\\]`, 'g'),
+    // 用函数返回，避免新名字里的 $& 之类被当成替换模式
+    to: `[[${to}]]`,
+  }));
+
+  const files = [];
+  async function walk(dir) {
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'assets' || entry.name === '.history') continue;
+        await walk(full);
+        continue;
+      }
+      if (entry.name.toLowerCase().endsWith('.md')) files.push({ full, id: null });
+    }
+  }
+  await walk(NOTES_DIR);
+  let trashEntries;
+  try { trashEntries = await fsp.readdir(TRASH_DIR, { withFileTypes: true }); } catch { trashEntries = []; }
+  for (const entry of trashEntries) {
+    if (entry.name.startsWith('.') || !entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;
+    files.push({ full: path.join(TRASH_DIR, entry.name), id: `回收站/${entry.name}` });
+  }
+
+  let count = 0;
+  const touched = [];
+  for (const f of files) {
+    let text;
+    try { text = await fsp.readFile(f.full, 'utf8'); } catch { continue; }
+    if (!text.includes('[[')) continue;
+    let next = text;
+    for (const r of compiled) {
+      next = next.replace(r.re, () => {
+        count += 1;
+        return r.to;
+      });
+    }
+    if (next === text) continue;
+    await fsp.writeFile(f.full, next);
+    if (f.id) touched.push(f.id);
+    else touched.push(path.relative(NOTES_DIR, f.full).replace(/\\/g, '/').replace(/\.md$/i, ''));
+  }
+  for (const id of touched) if (!id.startsWith('回收站/')) invalidateNote(id);
+  return { count, touched };
+}
+
+/** 笔记改名 / 移动后，把别处的 [[双链]] 一起挪到新 id 上。
+ *  口径与前端 resolveNoteId 一致：先认完整 id，认不到再认短名（最后一段）。
+ *  短名只在"全库只有它叫这个名字"时才跟着改，避免把同名笔记的链接带偏。 */
+async function replaceWikiLinks(oldId, newId, opts = {}) {
+  if (!oldId || !newId || oldId === newId) return { count: 0, touched: [] };
+  const baseOf = (id) => (String(id).includes('/') ? String(id).slice(String(id).lastIndexOf('/') + 1) : String(id));
+  const oldBase = baseOf(oldId);
+  const newBase = baseOf(newId);
+
+  // 短名是否有歧义：还有别的笔记也叫这个短名，就不动 [[短名]]，只动完整 id
+  let baseUnique = opts.baseUnique;
+  if (baseUnique === undefined) {
+    const notes = await listNotes();
+    baseUnique = notes.every((n) => n.id === newId || baseOf(n.id) !== oldBase);
+  }
+
+  const rules = [[oldId, newId]];
+  if (baseUnique && oldBase !== newBase) rules.push([oldBase, newBase]);
+  return applyWikiRules(rules);
 }
 
 async function renameAsset(oldName, rawNew) {
@@ -1168,7 +1250,7 @@ async function restoreTrashNote(file) {
 }
 
 async function renameNote(oldId, newId) {
-  if (oldId === newId) return newId;
+  if (oldId === newId) return { id: newId, links: 0 };
   if (fs.existsSync(notePath(newId))) {
     const err = new Error('已存在同名笔记');
     err.status = 409;
@@ -1177,12 +1259,19 @@ async function renameNote(oldId, newId) {
   if (!fs.existsSync(notePath(oldId))) {
     throw Object.assign(new Error('笔记不存在'), { status: 404 });
   }
+  // 短名有无歧义要在改名之前判断：改完之后 listNotes 里就没有老 id 了
+  const baseOf = (id) => (String(id).includes('/') ? String(id).slice(String(id).lastIndexOf('/') + 1) : String(id));
+  const oldBase = baseOf(oldId);
+  const notes = await listNotes();
+  const baseUnique = notes.every((n) => n.id === oldId || baseOf(n.id) !== oldBase);
+
   const target = notePath(newId);
   const dir = path.dirname(target);
   if (dir !== NOTES_DIR) await fsp.mkdir(dir, { recursive: true });
   await fsp.rename(notePath(oldId), target);
   invalidateNote(oldId);
-  return newId;
+  const links = await replaceWikiLinks(oldId, newId, { baseUnique });
+  return { id: newId, links: links.count };
 }
 
 /** 列出全部分类（文件夹）路径，供侧栏树使用 */
@@ -1293,13 +1382,15 @@ async function moveNote(id, toFolder) {
 
   const base = src.split('/').pop();
   const newId = dest ? `${dest}/${base}` : base;
-  if (newId === src) return newId;
+  if (newId === src) return { id: newId, links: 0 };
   if (fs.existsSync(notePath(newId))) {
     throw Object.assign(new Error('目标分类里已有同名笔记'), { status: 409 });
   }
   await fsp.rename(notePath(src), notePath(newId));
   invalidateNote(src);
-  return newId;
+  // 移动只改路径、不改短名，所以只需把 [[完整id]] 换掉
+  const links = await replaceWikiLinks(src, newId, { baseUnique: false });
+  return { id: newId, links: links.count };
 }
 
 /** 把分类移到另一个分类下（传空表示根）；目标分类必须已存在 */
@@ -1348,10 +1439,31 @@ async function renameFolder(fromPath, toPath) {
   if (dst.startsWith(`${src}${path.sep}`)) {
     throw Object.assign(new Error('不能移动到自己的子分类里'), { status: 400 });
   }
+  // 先把分类下所有笔记的老 id 收集出来（改完就找不到了）
+  const moved = [];
+  async function collect(dir, prefix) {
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'assets' || entry.name === '.history') continue;
+        await collect(full, `${prefix}/${entry.name}`);
+        continue;
+      }
+      if (entry.name.toLowerCase().endsWith('.md')) moved.push(`${prefix}/${entry.name.slice(0, -3)}`);
+    }
+  }
+  await collect(src, from);
+
   await fsp.mkdir(path.dirname(dst), { recursive: true });
   await fsp.rename(src, dst);
   invalidateAllNotes();
-  return to;
+  // 每个笔记的完整 id 变了（短名不变），把全库 [[老完整id]] 一起换掉
+  const rules = moved.map((oldId) => [oldId, `${to}${oldId.slice(from.length)}`]);
+  const links = await applyWikiRules(rules);
+  return { path: to, links: links.count };
 }
 
 /* ------------------------------------------------------------------ *
@@ -1614,6 +1726,27 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true, at: Date.now() });
   }
 
+  // 实时事件流：外部程序改动笔记时由服务端主动推送，页面不再定时轮询
+  if (route === '/api/events' && req.method === 'GET') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.write('retry: 3000\n\n');
+    res.write(`data: ${JSON.stringify({ type: 'hello', at: Date.now() })}\n\n`);
+    sseClients.add(res);
+    lastActivity = Date.now();
+    hasClient = true;
+    // 连接断了就摘掉，别把已死的 socket 留在集合里
+    const drop = () => { sseClients.delete(res); };
+    req.on('close', drop);
+    res.on('close', drop);
+    res.on('error', drop);
+    return;   // 不 end()，连接一直挂着
+  }
+
   // 窗口关闭信标
   if (route === '/api/shutdown' && (req.method === 'POST' || req.method === 'GET')) {
     scheduleShutdown();
@@ -1861,8 +1994,8 @@ async function handleApi(req, res, url) {
     const newId = normalizeId(body.name);
     if (!oldId || !newId) return sendJson(res, 400, { error: '笔记名不合法' });
     if (!fs.existsSync(notePath(oldId))) return sendJson(res, 404, { error: '笔记不存在' });
-    const finalId = await renameNote(oldId, newId);
-    return sendJson(res, 200, { id: finalId });
+    const out = await renameNote(oldId, newId);
+    return sendJson(res, 200, { id: out.id, links: out.links });
   }
 
   // 新建分类（知识库 / 分类都是文件夹）
@@ -1887,6 +2020,33 @@ async function handleApi(req, res, url) {
 
   if (route === '/api/folders' && req.method === 'GET') {
     return sendJson(res, 200, { folders: await listFolders() });
+  }
+
+  // 批量加标签：给多篇正文末尾追加 #tag（已带的跳过，返回逐篇结果）
+  if (route === '/api/notes/tag' && req.method === 'POST') {
+    const body = await readBody(req);
+    const tag = String(body.tag || '').trim().replace(/^#+/, '');
+    const ids = Array.isArray(body.ids) ? body.ids : [];
+    if (!tag) return sendJson(res, 400, { error: '标签不能为空' });
+    if (/[\s#|]/.test(tag)) return sendJson(res, 400, { error: '标签里不能有空格、# 或 |' });
+    if (!ids.length) return sendJson(res, 400, { error: '没有选中的笔记' });
+    const out = { ok: 0, skipped: 0, failed: 0, changed: [] };
+    const needle = new RegExp(`(^|\\s)#${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s|$)`);
+    for (const raw of ids) {
+      const id = normalizeId(raw);
+      if (!id) { out.failed += 1; continue; }
+      try {
+        const { content } = await readNote(id);
+        if (needle.test(content)) { out.skipped += 1; continue; }
+        await writeNote(id, `${content.replace(/\s*$/, '')}\n\n#${tag}\n`);
+        out.ok += 1;
+        out.changed.push(id);
+      } catch {
+        out.failed += 1;
+      }
+    }
+    log(`批量加标签 #${tag}：成功 ${out.ok}，本来就有 ${out.skipped}，失败 ${out.failed}`);
+    return sendJson(res, 200, out);
   }
 
   if (route === '/api/folder' && req.method === 'POST') {
@@ -1914,9 +2074,9 @@ async function handleApi(req, res, url) {
   if (route === '/api/folder/rename' && req.method === 'POST') {
     const body = await readBody(req);
     try {
-      const p = await renameFolder(body.path, body.name);
-      log(`分类改名 ${body.path} → ${p}`);
-      return sendJson(res, 200, { path: p });
+      const out = await renameFolder(body.path, body.name);
+      log(`分类改名 ${body.path} → ${out.path}，同步双链 ${out.links} 处`);
+      return sendJson(res, 200, { path: out.path, links: out.links });
     } catch (err) {
       return sendJson(res, err.status || 500, { error: err.message });
     }
@@ -1926,9 +2086,9 @@ async function handleApi(req, res, url) {
   if (route === '/api/note/move' && req.method === 'POST') {
     const body = await readBody(req);
     try {
-      const newId = await moveNote(body.id, body.toFolder);
-      log(`移动笔记 → ${newId}`);
-      return sendJson(res, 200, { id: newId });
+      const out = await moveNote(body.id, body.toFolder);
+      log(`移动笔记 → ${out.id}，同步双链 ${out.links} 处`);
+      return sendJson(res, 200, { id: out.id, links: out.links });
     } catch (err) {
       return sendJson(res, err.status || 500, { error: err.message });
     }
@@ -1937,9 +2097,9 @@ async function handleApi(req, res, url) {
   if (route === '/api/folder/move' && req.method === 'POST') {
     const body = await readBody(req);
     try {
-      const p = await moveFolder(body.path, body.toFolder);
-      log(`移动分类 → ${p}`);
-      return sendJson(res, 200, { path: p });
+      const out = await moveFolder(body.path, body.toFolder);
+      log(`移动分类 → ${out.path}，同步双链 ${out.links} 处`);
+      return sendJson(res, 200, { path: out.path, links: out.links });
     } catch (err) {
       return sendJson(res, err.status || 500, { error: err.message });
     }
@@ -2022,6 +2182,8 @@ function scheduleShutdown() {
   const beaconAt = Date.now();
   setTimeout(() => {
     shutdownPending = false;
+    // 还有 SSE 长连接挂着就说明页面还在（用户点了"取消"或只是刷新），不退出
+    if (sseClients.size > 0) return;
     if (lastActivity <= beaconAt + 200) {
       log('窗口已关闭，NoteBook 服务退出。');
       process.exit(0);
@@ -2048,6 +2210,92 @@ setInterval(() => {
     }
   }
 }, 30000).unref();
+
+/* ------------------------------------------------------------------ *
+ *  实时通知：fs.watch 监听笔记目录，经 SSE 推给页面
+ *  取代原来的「每 2.5 秒查一次 mtime + 每 4 秒一次心跳」
+ * ------------------------------------------------------------------ */
+
+const sseClients = new Set();
+
+function sseSend(payload) {
+  if (!sseClients.size) return;
+  const frame = `data: ${JSON.stringify(payload)}\n\n`;
+  for (const res of sseClients) {
+    try { res.write(frame); } catch { sseClients.delete(res); }
+  }
+}
+
+// 每 20 秒一个注释帧：保活连接，同时顺手刷新「客户端还活着」的时间戳
+setInterval(() => {
+  if (!sseClients.size) return;
+  lastActivity = Date.now();
+  for (const res of sseClients) {
+    try { res.write(': ping\n\n'); } catch { sseClients.delete(res); }
+  }
+}, 20000).unref();
+
+let watchTimer = null;
+let pendingIds = new Set();
+let pendingStructural = false;
+
+function flushWatch() {
+  watchTimer = null;
+  if (!pendingIds.size && !pendingStructural) return;
+  const ids = [...pendingIds];
+  const structural = pendingStructural;
+  pendingIds = new Set();
+  pendingStructural = false;
+  sseSend({ type: 'fs', ids, structural, at: Date.now() });
+}
+
+/** 文件名 → 笔记 id；隐藏目录（.history / .trash）、assets、非 .md 一律不管 */
+function noteIdFromWatchName(name) {
+  const rel = String(name).replace(/\\/g, '/');
+  if (!rel.endsWith('.md')) return null;
+  const segs = rel.split('/');
+  if (segs.some((s) => !s || s.startsWith('.'))) return null;
+  if (segs[0] === 'assets') return null;
+  return rel.slice(0, -3);
+}
+
+let notesWatcher = null;
+
+function startWatcher() {
+  if (notesWatcher) return notesWatcher;
+  try {
+    notesWatcher = fs.watch(NOTES_DIR, { recursive: true }, (evt, filename) => {
+      if (!filename) {
+        pendingStructural = true;
+      } else {
+        const id = noteIdFromWatchName(filename);
+        if (id) {
+          pendingIds.add(id);
+          // rename 在 fs.watch 里同时表示「新建 / 删除 / 改名」，列表结构要跟着刷
+          if (evt === 'rename') pendingStructural = true;
+        } else {
+          const segs = String(filename).replace(/\\/g, '/').split('/');
+          const quiet = segs.some((s) => s.startsWith('.')) || segs[0] === 'assets';
+          if (!quiet) pendingStructural = true;   // 新建 / 删除分类目录
+        }
+      }
+      if (watchTimer) return;
+      watchTimer = setTimeout(flushWatch, 220);
+    });
+    notesWatcher.on('error', (err) => log(`目录监听出错：${err.message}`));
+    log(`已监听笔记目录改动：${NOTES_DIR}`);
+  } catch (err) {
+    log(`目录监听启动失败（外部改动靠手动刷新）：${err.message}`);
+  }
+  return notesWatcher;
+}
+
+function stopWatcher() {
+  if (watchTimer) { clearTimeout(watchTimer); watchTimer = null; }
+  if (!notesWatcher) return;
+  try { notesWatcher.close(); } catch { /* 已经关了 */ }
+  notesWatcher = null;
+}
 
 const server = http.createServer(async (req, res) => {
   lastActivity = Date.now();
@@ -2122,12 +2370,60 @@ async function warmupCache() {
   }
 }
 
-server.listen(PORT, HOST, () => {
-  log('NoteBook 已启动');
-  log(`  地址：http://${HOST}:${PORT}`);
-  log(`  笔记目录：${NOTES_DIR}`);
-  log('  关闭窗口后服务会自动退出');
-  openWindow();
-  // 延后片刻再后台预热，先把窗口 / 首屏放出去
-  setTimeout(() => { warmupCache(); }, 300);
-});
+// 只有直接运行（node server.js）才监听端口；被测试 require 时只导出函数，不占端口
+if (require.main === module) {
+  server.listen(PORT, HOST, () => {
+    log('NoteBook 已启动');
+    log(`  地址：http://${HOST}:${PORT}`);
+    log(`  笔记目录：${NOTES_DIR}`);
+    log('  关闭窗口后服务会自动退出');
+    openWindow();
+    startWatcher();
+    // 延后片刻再后台预热，先把窗口 / 首屏放出去
+    setTimeout(() => { warmupCache(); }, 300);
+  });
+}
+
+module.exports = {
+  // 路径与命名
+  normalizeSegment,
+  normalizeId,
+  notePath,
+  MAX_ID_LENGTH,
+  // 正文解析
+  makePreview,
+  extractTags,
+  // 附件
+  ASSET_REF_RE,
+  collectAssetRefs,
+  checkAssetName,
+  replaceAssetRefs,
+  renameAsset,
+  sniffAsset,
+  // 双链
+  applyWikiRules,
+  replaceWikiLinks,
+  // 笔记操作（测试里直接调，验证磁盘结果）
+  listNotes,
+  readNote,
+  writeNote,
+  renameNote,
+  moveNote,
+  createNote,
+  trashNote,
+  renameFolder,
+  moveFolder,
+  createFolder,
+  // 打包
+  buildZip,
+  // 实时事件（测试里验证 fs.watch → SSE 链路）
+  noteIdFromWatchName,
+  startWatcher,
+  stopWatcher,
+  sseClients,
+  httpServer: server,
+  // 常量（测试断言用）
+  NOTES_DIR,
+  TRASH_DIR,
+  ASSETS_DIR,
+};

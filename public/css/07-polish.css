@@ -1,0 +1,290 @@
+/* NoteBook 样式｜统一润色 / 窄窗口 / 涂鸦板
+ * 原 style.css 第 3258–3544 行，按原顺序加载 */
+
+/* ================= 界面统一润色 ================= */
+
+/* ---------- 1. 树形层级引导线 ---------- */
+.tree-row,
+.note-item.tree-note { position: relative; }
+
+.tree-row.has-guide::before,
+.note-item.tree-note.has-guide::before {
+  content: '';
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  left: var(--guide, 11px);
+  width: 1px;
+  background: var(--border);
+  opacity: .72;
+  pointer-events: none;
+}
+.tree-row.has-guide:hover::before,
+.note-item.tree-note.has-guide:hover::before { opacity: .85; }
+
+/* 树里的条目数：无描边胶囊 */
+.tree-count {
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--bg-active);
+  color: var(--text-faint);
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.tree-row:hover .tree-count { background: var(--bg-active); color: var(--text-dim); }
+.tree-row.selected .tree-count { color: var(--accent); background: var(--accent-soft); }
+
+/* ---------- 2. 顶栏分组分隔线 ---------- */
+.toolbar-actions { gap: 12px; }
+
+.mode-switch { position: relative; }
+
+.mode-switch::before,
+#btn-clean::before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  top: 50%;
+  height: 18px;
+  width: 1px;
+  transform: translateY(-50%);
+  background: var(--border);
+  opacity: .9;
+  pointer-events: none;
+}
+#btn-clean { position: relative; }
+
+/* ---------- 3. 焦点环统一（不再只有 1px 边框变色） ---------- */
+#search:focus,
+.modal-input:focus,
+#note-name:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* 全局键盘焦点环：仅 :focus-visible（鼠标点击不显示），覆盖按钮 / 链接 / 输入框 / 文本域 */
+button:focus-visible,
+a[href]:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* ---------- 4. 减少动态效果时全关 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .modal-mask,
+  .modal-box,
+  .drawer,
+  .cal-zoom-mask,
+  .cal-zoom,
+  .lightbox,
+  #lightbox-img,
+  .lightbox-img,
+  .menu,
+  .insert-menu,
+  .cal-popup,
+  .search-panel { animation: none !important; }
+  * { transition-duration: .01ms !important; }
+}
+
+/* ================= 窄窗口适配 ================= */
+
+/* 按钮里的中文不允许被压成竖排 */
+button { white-space: nowrap; }
+
+/* 顶栏：插入组内部横向滚动，不挤压每一个按钮 */
+.toolbar { min-width: 0; gap: 12px; }
+.toolbar-actions { flex: 0 0 auto; }
+
+.insert-group {
+  flex: 0 1 auto;
+  min-width: 56px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.insert-group::-webkit-scrollbar { display: none; }
+
+/* 插入组能横向滚动时，只在左侧加渐隐；右端留给固定的「＋」按钮 */
+.insert-group.is-scrollable {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 100%);
+}
+.insert-group.is-scrollable.at-start {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.insert-btn { flex: 0 0 auto; }
+.mode-switch button { flex: 0 0 auto; }
+
+/* 侧栏底部、状态栏：文字不换行；按钮组在侧栏变窄时允许换行收缩，不溢出到主区 */
+.sidebar-foot { white-space: nowrap; min-width: 0; overflow: hidden; flex-wrap: wrap; row-gap: 6px; }
+.sidebar-foot > * { flex: 0 0 auto; }
+.note-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.foot-actions { flex: 1 1 auto; min-width: 0; justify-content: flex-end; flex-wrap: wrap; row-gap: 4px; }
+.statusbar { min-width: 0; white-space: nowrap; }
+.status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status-right { flex: 0 0 auto; }
+
+/* 侧栏收窄：隐藏篇数文字、按钮缩一排，避免底部图标堆成多行 */
+body.sidebar-narrow .note-count { display: none; }
+body.sidebar-narrow .foot-actions { gap: 1px; }
+body.sidebar-narrow .foot-actions .icon-btn { width: 22px; height: 22px; }
+
+@media (max-width: 1240px) {
+  .toolbar { gap: 8px; padding: 0 10px; }
+  .insert-group { margin-right: 4px; }
+  .insert-btn { padding: 4px 6px; }
+  .mode-switch button { padding: 4px 8px; }
+  .title-extension { display: none; }
+  .toolbar-actions { gap: 8px; }
+}
+
+@media (max-width: 1080px) {
+  .markdown-body { padding: 22px 20px 80px; font-size: 14px; }
+  #editor { padding: 22px 18px 80px; }
+  .markdown-body h1 { font-size: 1.55em; }
+}
+
+@media (max-width: 900px) {
+  .title-wrap { flex-basis: 96px; min-width: 96px; }
+  .icon-btn { width: 26px; }
+  .toolbar-actions { gap: 6px; }
+  .status-right .dot { display: none; }
+  .markdown-body { padding: 18px 14px 70px; }
+  #editor { padding: 18px 12px 70px; }
+  .markdown-body h1 { font-size: 1.42em; }
+  .markdown-body table { font-size: 12.5px; }
+}
+
+/* 更窄：左右放不下，改上下分屏 —— 两栏都保留，绝不留半屏空白 */
+@media (max-width: 760px) {
+  .editor-area.mode-split { flex-direction: column; }
+  .editor-area.mode-split .pane-edit {
+    flex: 0 0 55%;
+    border-right: none;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .editor-area.mode-split .pane-preview { flex: 1 1 auto; }
+  .editor-area.mode-split .split-handle { display: none; }
+  .title-wrap { flex-basis: 80px; min-width: 80px; }
+  .insert-group { min-width: 44px; }
+  .toolbar { gap: 6px; padding: 0 8px; }
+  .toolbar-actions { gap: 5px; }
+  .mode-switch button { padding: 4px 6px; }
+  .export-btn { padding: 4px 8px; }
+  .icon-btn { width: 22px; }
+}
+
+/* ===== 涂鸦板（随手画 + 导出 PNG，不落盘） ===== */
+.sketch {
+  position: fixed;
+  inset: 0;
+  z-index: 210;       /* 高于普通模态遮罩(90)与图片灯箱(200)，低于命令面板 */
+  display: flex;
+  flex-direction: column;
+  background: rgba(10, 10, 12, .72);
+  backdrop-filter: blur(3px);
+}
+.sketch-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.sketch-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sketch-group + .sketch-group { margin-left: auto; }
+.sketch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+}
+.sketch-btn:hover { color: var(--text); border-color: var(--text-faint); }
+.sketch-btn.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.sketch-text { padding: 0 10px; }
+.sketch-text.primary { color: var(--accent); border-color: var(--accent); }
+.sketch-size { width: 92px; accent-color: var(--accent); }
+.sketch-swatches { display: flex; gap: 4px; margin: 0 2px; }
+.swatch {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  background: var(--c);
+  cursor: pointer;
+}
+.swatch.on { border-color: var(--text); box-shadow: 0 0 0 2px var(--bg) inset; }
+.sketch-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.sketch-check input { accent-color: var(--accent); }
+.sketch-stage {
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  display: flex;
+}
+.sketch-stage canvas {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .35);
+  touch-action: none;
+  cursor: crosshair;
+}
+.sketch-hint {
+  padding: 6px 14px 10px;
+  font-size: 12px;
+  color: var(--text-faint);
+  text-align: center;
+}
+.sketch-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--border);
+}
+.sketch-text-input {
+  position: absolute;
+  z-index: 5;
+  min-width: 120px;
+  padding: 2px 6px;
+  border: 1px dashed var(--accent);
+  border-radius: 3px;
+  background: rgba(255, 255, 255, .92);
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  line-height: 1.25;
+  outline: none;
+}
