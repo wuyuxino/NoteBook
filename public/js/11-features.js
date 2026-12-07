@@ -955,6 +955,8 @@ el.lightbox.addEventListener('click', (event) => {
 
 const SHORTCUT_ROWS = [
   ['Ctrl + P', '命令面板：模糊跳转任意笔记 / 执行命令'],
+  ['Ctrl + Shift + P', '同上（内嵌浏览器把 Ctrl+P 当打印时用这个）'],
+  ['Ctrl + K', '编辑器外：命令面板；编辑器里：插入链接'],
   ['Ctrl + B', '加粗选中文本（无选中插入占位词）'],
   ['Ctrl + I', '斜体'],
   ['Ctrl + K', '插入链接，光标停在 url 上'],

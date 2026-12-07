@@ -460,3 +460,222 @@ if (el.btnTemplates) el.btnTemplates.addEventListener('click', () => toggleDrawe
 if (el.btnRelated) el.btnRelated.addEventListener('click', () => toggleDrawer('related'));
 if (el.btnGraph) el.btnGraph.addEventListener('click', () => toggleDrawer('graph'));
 if (el.btnEmoji) el.btnEmoji.addEventListener('click', () => toggleDrawer('emoji'));
+
+
+/* ===== 输入补全：[[ 弹出笔记名， # 弹出已有标签 ===== */
+(function initAutocomplete() {
+  const ta = el.editor;
+  if (!ta) return;
+
+  const pop = document.createElement('div');
+  pop.className = 'ac-pop';
+  pop.hidden = true;
+  pop.setAttribute('role', 'listbox');
+  pop.setAttribute('aria-label', '输入补全候选');
+  document.body.appendChild(pop);
+
+  const mirror = document.createElement('div');
+  mirror.className = 'ac-mirror';
+  mirror.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(mirror);
+
+  let items = [];
+  let active = 0;
+  let mode = '';      // 'note' | 'tag'
+  let from = 0;       // 替换区间起点（'[[' 或 '#' 之后）
+  let query = '';
+
+  /** 用镜像 div 量出光标在页面上的坐标（textarea 本身拿不到 caret 位置） */
+  function caretPoint() {
+    const cs = getComputedStyle(ta);
+    const rect = ta.getBoundingClientRect();
+    const props = [
+      'boxSizing', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight',
+      'letterSpacing', 'wordSpacing', 'textIndent', 'textTransform',
+      'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+      'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+      'whiteSpace', 'overflowWrap', 'wordBreak',
+    ];
+    mirror.style.position = 'absolute';
+    mirror.style.left = '-10000px';
+    mirror.style.top = '0';
+    mirror.style.visibility = 'hidden';
+    mirror.style.whiteSpace = 'pre-wrap';
+    mirror.style.overflowWrap = 'break-word';
+    for (const p of props) mirror.style[p] = cs[p];
+    mirror.style.width = `${ta.clientWidth}px`;
+    mirror.textContent = ta.value.slice(0, ta.selectionStart);
+    const marker = document.createElement('span');
+    marker.textContent = '\u200b';
+    mirror.appendChild(marker);
+    const lineH = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.6;
+    const top = rect.top + (parseFloat(cs.borderTopWidth) || 0) + marker.offsetTop - ta.scrollTop + lineH;
+    const left = rect.left + (parseFloat(cs.borderLeftWidth) || 0) + marker.offsetLeft - ta.scrollLeft;
+    return { top, left };
+  }
+
+  function position() {
+    const pt = caretPoint();
+    pop.hidden = false;
+    const w = pop.offsetWidth || 260;
+    const h = pop.offsetHeight || 200;
+    const left = Math.max(8, Math.min(pt.left, window.innerWidth - w - 12));
+    let top = pt.top + 4;
+    if (top + h > window.innerHeight - 12) top = Math.max(12, pt.top - h - 24);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+  }
+
+  function buildItems() {
+    const q = query.trim().toLowerCase();
+    if (mode === 'note') {
+      const pool = state.notes.map((n) => ({
+        name: noteBase(n.id),
+        id: n.id,
+        folder: noteParent(n.id) || '根目录',
+        mtime: n.mtime || 0,
+      }));
+      const hit = pool
+        .filter((n) => !q || n.name.toLowerCase().includes(q))
+        .sort((a, b) => {
+          const as = q && a.name.toLowerCase().startsWith(q) ? 0 : 1;
+          const bs = q && b.name.toLowerCase().startsWith(q) ? 0 : 1;
+          if (as !== bs) return as - bs;
+          return b.mtime - a.mtime;
+        })
+        .slice(0, 8)
+        .map((n) => ({ kind: 'note', value: n.name, sub: n.folder }));
+      if (q && !hit.some((it) => it.value.toLowerCase() === q)) {
+        hit.push({ kind: 'new', value: query.trim(), sub: '新建这篇' });
+      }
+      items = hit;
+    } else {
+      items = state.tags
+        .filter((t) => !q || t.tag.toLowerCase().includes(q))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 10)
+        .map((t) => ({ kind: 'tag', value: t.tag, sub: `${t.count} 篇` }));
+      // 已存在但标签云里还没刷出来的，也允许直接写
+      if (q && !items.some((it) => it.value.toLowerCase() === q) && !/\s/.test(query)) {
+        items.push({ kind: 'tag', value: query.trim(), sub: '新标签' });
+      }
+    }
+  }
+
+  function render() {
+    pop.textContent = '';
+    if (!items.length) return close();
+    items.forEach((it, i) => {
+      const row = document.createElement('div');
+      row.className = 'ac-row' + (i === active ? ' active' : '');
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', i === active ? 'true' : 'false');
+      const main = document.createElement('span');
+      main.className = 'ac-main';
+      main.textContent = mode === 'note' ? `[[${it.value}]]` : `#${it.value}`;
+      const sub = document.createElement('span');
+      sub.className = 'ac-sub';
+      sub.textContent = it.sub;
+      row.append(main, sub);
+      row.addEventListener('mousedown', (e) => { e.preventDefault(); });
+      row.addEventListener('mouseenter', () => { active = i; paintActive(); });
+      row.addEventListener('click', (e) => { e.preventDefault(); accept(i); });
+      pop.appendChild(row);
+    });
+    paintActive();
+  }
+
+  function paintActive() {
+    const rows = pop.querySelectorAll('.ac-row');
+    rows.forEach((r, i) => {
+      r.classList.toggle('active', i === active);
+      r.setAttribute('aria-selected', i === active ? 'true' : 'false');
+    });
+    const cur = rows[active];
+    if (cur) cur.scrollIntoView({ block: 'nearest' });
+  }
+
+  function open() {
+    buildItems();
+    if (!items.length) return close();
+    if (active >= items.length) active = 0;
+    render();
+    position();
+  }
+
+  function close() {
+    pop.hidden = true;
+    pop.textContent = '';
+    items = [];
+    active = 0;
+    mode = '';
+  }
+
+  function detect() {
+    if (ta.selectionStart !== ta.selectionEnd) return close();
+    const pos = ta.selectionStart;
+    const before = ta.value.slice(Math.max(0, pos - 60), pos);
+    const mNote = before.match(/\[\[([^[\]\n]{0,20})$/);
+    if (mNote) {
+      const next = { mode: 'note', query: mNote[1] };
+      const changed = next.mode !== mode || next.query !== query;
+      mode = next.mode; query = next.query; from = pos - query.length;
+      if (changed) active = 0;
+      return open();
+    }
+    const mTag = before.match(/(?:^|[\s(（[>、，])#([^\s#|()[\]{}，,]{0,20})$/);
+    if (mTag) {
+      const next = { mode: 'tag', query: mTag[1] };
+      const changed = next.mode !== mode || next.query !== query;
+      mode = next.mode; query = next.query; from = pos - query.length;
+      if (changed) active = 0;
+      return open();
+    }
+    close();
+  }
+
+  function accept(i) {
+    const it = items[i];
+    if (!it) return;
+    const pos = ta.selectionStart;
+    const start = mode === 'tag' ? from - 1 : from;
+    let tail = mode === 'note' ? ']]' : ' ';
+    if (mode === 'note' && ta.value.slice(pos, pos + 2) === ']]') tail = '';
+    const body = mode === 'note' ? it.value : `#${it.value}`;
+    const ins = body + tail;
+    ta.value = ta.value.slice(0, start) + ins + ta.value.slice(pos);
+    const caret = start + ins.length;
+    ta.setSelectionRange(caret, caret);
+    close();
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function move(step) {
+    if (!items.length) return;
+    active = (active + step + items.length) % items.length;
+    paintActive();
+  }
+
+  ta.addEventListener('keydown', (event) => {
+    if (pop.hidden || event.isComposing) return;
+    if (event.key === 'ArrowDown') { event.preventDefault(); event.stopPropagation(); move(1); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); event.stopPropagation(); move(-1); }
+    else if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault(); event.stopPropagation();
+      accept(active);
+    } else if (event.key === 'Escape') {
+      event.preventDefault(); event.stopPropagation();
+      close();
+    }
+  }, true);
+
+  ta.addEventListener('input', (event) => {
+    if (event.isComposing) return;
+    detect();
+  });
+  ta.addEventListener('compositionend', () => setTimeout(detect, 0));
+  ta.addEventListener('scroll', () => { if (!pop.hidden) position(); }, { passive: true });
+  ta.addEventListener('click', () => { if (!pop.hidden) detect(); });
+  ta.addEventListener('blur', () => setTimeout(close, 120));
+  window.addEventListener('resize', () => { if (!pop.hidden) position(); });
+})();

@@ -456,11 +456,29 @@ for (const btn of el.modeSwitch.querySelectorAll('button')) {
   btn.addEventListener('click', () => applyMode(btn.dataset.mode));
 }
 
+// 命令面板：Ctrl+P 在浏览器 / WebView 里常被当成“打印”吃掉，所以多留两个入口
+const btnCommand = document.getElementById('btn-command');
+if (btnCommand) {
+  btnCommand.addEventListener('click', () => {
+    if (el.palette.hidden) openPalette();
+    else closePalette();
+  });
+}
+
 window.addEventListener('keydown', (event) => {
   const ctrl = event.ctrlKey || event.metaKey;
   if (!ctrl) return;
   const key = event.key.toLowerCase();
   if (key === 'p') {
+    event.preventDefault();
+    if (el.palette.hidden) openPalette();
+    else closePalette();
+    return;
+  }
+  // Ctrl+K：不在编辑器里时也当命令面板（编辑器里的 Ctrl+K 是插入链接）
+  if (key === 'k' && !event.shiftKey) {
+    const tag = (event.target && event.target.tagName) || '';
+    if (tag === 'TEXTAREA' || tag === 'INPUT') return;
     event.preventDefault();
     if (el.palette.hidden) openPalette();
     else closePalette();

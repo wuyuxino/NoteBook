@@ -21,6 +21,7 @@
     <div class="sidebar-head">
       <div class="brand"><img class="brand-logo" src="/logo.svg" alt="">NoteBook</div>
       <div class="head-actions">
+        <button id="btn-command" class="icon-btn" title="命令面板（Ctrl+K / Ctrl+P）" aria-label="打开命令面板">⌘</button>
         <button id="btn-collapse-all" class="icon-btn" title="折叠全部分类">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <path d="m7 8 5 5 5-5M7 14l5 5 5-5"/>
@@ -293,6 +294,8 @@
 <div id="folder-menu" class="menu folder-menu" hidden>
   <button type="button" data-folder="rename">重命名分类</button>
   <button type="button" data-folder="new-note">在此新建笔记</button>
+  <button type="button" data-folder="reveal">在资源管理器打开</button>
+  <button type="button" data-folder="copy-path">复制文件夹路径</button>
   <button type="button" data-folder="delete" class="danger-text">删除分类</button>
 </div>
 
@@ -300,6 +303,8 @@
   <button type="button" data-note="rename">重命名笔记</button>
   <button type="button" data-note="copy-link">复制双链</button>
   <button type="button" data-note="clone">复制为副本</button>
+  <button type="button" data-note="reveal">在资源管理器显示</button>
+  <button type="button" data-note="copy-path">复制文件路径</button>
   <button type="button" data-note="delete" class="danger-text">删除笔记</button>
 </div>
 

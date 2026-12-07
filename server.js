@@ -14,7 +14,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
-const { exec } = require('child_process');
+const { exec, execFile } = require('child_process');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -2049,11 +2049,45 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, out);
   }
 
+  // 在系统文件管理器里定位：只允许 notes 目录内的路径，防止拿它当任意文件浏览器
+  if (route === '/api/reveal' && req.method === 'POST') {
+    const body = await readBody(req);
+    const raw = typeof body.path === 'string' ? body.path.trim() : '';
+    if (!raw) return sendJson(res, 400, { error: '缺少路径' });
+    if (path.isAbsolute(raw)) return sendJson(res, 400, { error: '路径必须是 notes 下的相对路径' });
+    const abs = path.resolve(NOTES_DIR, raw.replace(/^[\\/]+/, ''));
+    const rel = path.relative(NOTES_DIR, abs);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      return sendJson(res, 400, { error: '路径必须落在 notes 目录内' });
+    }
+    let st;
+    try {
+      st = await fs.promises.stat(abs);
+    } catch {
+      return sendJson(res, 404, { error: '文件或目录不存在' });
+    }
+    // dryRun 只回报绝对路径（前端复制路径用），不弹资源管理器
+    if (body.dryRun === true) return sendJson(res, 200, { ok: true, path: abs });
+    try {
+      if (process.platform === 'win32') {
+        if (st.isDirectory()) execFile('explorer.exe', [abs]);
+        else execFile('explorer.exe', [`/select,${abs}`]);
+      } else if (process.platform === 'darwin') {
+        execFile('open', st.isDirectory() ? [abs] : ['-R', abs]);
+      } else {
+        execFile('xdg-open', [st.isDirectory() ? abs : path.dirname(abs)]);
+      }
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
+    }
+    log(`资源管理器定位 ${abs}`);
+    return sendJson(res, 200, { ok: true, path: abs });
+  }
+
   if (route === '/api/folder' && req.method === 'POST') {
     const body = await readBody(req);
     try {
-      const p = await createFolder(body.path);
-      log(`新建分类 ${p}`);
+      const p = await createFolder(body.path);      log(`新建分类 ${p}`);
       return sendJson(res, 201, { path: p });
     } catch (err) {
       return sendJson(res, err.status || 500, { error: err.message });

@@ -968,3 +968,55 @@
 .sel-bar button:hover { background: var(--bg-hover); }
 .sel-bar button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
 .sel-bar button.ghost { border-color: transparent; color: var(--text-dim); }
+
+/* ===== 输入补全浮层（[[ 笔记名 / # 标签） ===== */
+.ac-pop {
+  position: fixed;
+  z-index: 3600;
+  min-width: 220px;
+  max-width: 340px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--popup-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--popup-shadow);
+  animation: ac-in var(--dur) var(--ease);
+}
+@keyframes ac-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ac-pop { animation: none; }
+}
+.ac-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text);
+}
+.ac-row.active {
+  background: var(--bg-active);
+}
+.ac-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ac-sub {
+  flex: 0 0 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}

@@ -343,3 +343,33 @@ test('批量加标签：追加到末尾、已带的跳过、非法标签拒绝',
     await new Promise((r) => server.close(r));
   }
 });
+
+test('/api/reveal：只认 notes 内的相对路径，dryRun 不弹窗', async () => {
+  write('定位甲', '# 定位甲\n\n正文');
+  const server = srv.httpServer.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const { port } = server.address();
+  try {
+    const ok = await postJson(port, '/api/reveal', { path: '定位甲.md', dryRun: true });
+    assert.strictEqual(ok.status, 200);
+    assert.strictEqual(ok.body.ok, true);
+    assert.ok(ok.body.path.endsWith('定位甲.md'));
+    assert.ok(path.isAbsolute(ok.body.path));
+
+    // 穿越与绝对路径都必须挡住，否则等于给任意文件开了个定位口子
+    for (const bad of ['../server.js', '../../Windows/system.ini', 'assets/../../x']) {
+      const r = await postJson(port, '/api/reveal', { path: bad, dryRun: true });
+      assert.strictEqual(r.status, 400, `应拒绝路径：${bad}`);
+    }
+    const abs = await postJson(port, '/api/reveal', { path: 'C:\\Windows\\win.ini', dryRun: true });
+    assert.strictEqual(abs.status, 400);
+
+    const missing = await postJson(port, '/api/reveal', { path: '不存在的笔记.md', dryRun: true });
+    assert.strictEqual(missing.status, 404);
+
+    const empty = await postJson(port, '/api/reveal', { path: '  ', dryRun: true });
+    assert.strictEqual(empty.status, 400);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});

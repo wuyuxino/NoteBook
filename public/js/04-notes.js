@@ -41,12 +41,68 @@ async function refreshNotes() {
   renderList();
 }
 
+/* ---------- 记住每篇的阅读位置（滚动 + 光标） ---------- */
+
+const POS_PREFIX = 'nb_pos_';
+
+function readPos(id) {
+  if (!id) return null;
+  try {
+    const raw = localStorage.getItem(POS_PREFIX + id);
+    if (!raw) return null;
+    const pos = JSON.parse(raw);
+    return pos && typeof pos === 'object' ? pos : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 把当前这篇的滚动位置和光标存进 localStorage（切篇 / 滚动时调） */
+function savePos() {
+  const id = state.currentId;
+  if (!id) return;
+  try {
+    localStorage.setItem(POS_PREFIX + id, JSON.stringify({
+      e: Math.round(el.editor.scrollTop),
+      p: Math.round(el.previewPane.scrollTop),
+      c: el.editor.selectionStart,
+      t: Date.now(),
+    }));
+  } catch {
+    /* 存不下就算了，不影响写作 */
+  }
+}
+
+/** 打开笔记后恢复上次的位置；没有记录就回到顶部 */
+function restorePos(id) {
+  const pos = readPos(id);
+  const caret = pos && Number.isFinite(pos.c) ? Math.min(pos.c, el.editor.value.length) : 0;
+  try {
+    el.editor.setSelectionRange(caret, caret);
+  } catch {
+    /* 某些状态下 setSelectionRange 会抛，忽略 */
+  }
+  el.editor.scrollTop = pos && Number.isFinite(pos.e) ? pos.e : 0;
+  const pv = pos && Number.isFinite(pos.p) ? pos.p : 0;
+  requestAnimationFrame(() => { el.previewPane.scrollTop = pv; });
+}
+
+let posSaveTimer = 0;
+function schedulePosSave() {
+  clearTimeout(posSaveTimer);
+  posSaveTimer = setTimeout(savePos, 250);
+}
+
+el.editor.addEventListener('scroll', schedulePosSave, { passive: true });
+el.previewPane.addEventListener('scroll', schedulePosSave, { passive: true });
+
 async function openNote(id, { focus = false } = {}) {
   if (state.currentId === id) {
     if (focus) el.editor.focus();
     return;
   }
   await flushSave();
+  savePos();          // 先把上一篇读到哪记下来
   closeCalZoom();
 
   let data;
@@ -75,9 +131,8 @@ async function openNote(id, { focus = false } = {}) {
   renderPreview(true);   // 换笔记：整篇重建，别让上一篇的节点被复用到新正文里
   updateWordCount();
   renderList();
-  // 打开新笔记两侧回到顶部，避免上一篇的滚动位置残留
-  el.editor.scrollTop = 0;
-  requestAnimationFrame(() => { el.previewPane.scrollTop = 0; });
+  // 回到这篇上次读到的地方（第一次打开就是顶部）
+  restorePos(id);
   // 切到另一篇时，若反向链接抽屉还开着，按新篇目刷新
   if (!el.drawer.hidden && drawerMode === 'backlink') renderBacklinks();
   setStatus('已打开');
@@ -443,8 +498,8 @@ let folderMenuPath = '';
 function openFolderMenu(path, x, y) {
   folderMenuPath = path;
   el.folderMenu.hidden = false;
-  const w = 150;
-  const h = 112;
+  const w = 168;
+  const h = 178;
   el.folderMenu.style.left = `${Math.max(6, Math.min(x, window.innerWidth - w - 8))}px`;
   el.folderMenu.style.top = `${Math.max(6, Math.min(y, window.innerHeight - h - 8))}px`;
 }
@@ -462,6 +517,8 @@ el.folderMenu.addEventListener('click', async (ev) => {
   closeFolderMenu();
   if (act === 'rename') await renameFolderPath(path);
   else if (act === 'new-note') await createNote({ folder: path });
+  else if (act === 'reveal') await revealInExplorer(path);
+  else if (act === 'copy-path') await copyNotePath(path || '.');
   else if (act === 'delete') await deleteFolderPath(path);
 });
 
@@ -470,8 +527,8 @@ let noteMenuId = '';
 function openNoteMenu(id, x, y) {
   noteMenuId = id;
   el.noteMenu.hidden = false;
-  const w = 152;
-  const h = 150;
+  const w = 168;
+  const h = 216;
   el.noteMenu.style.left = `${Math.max(6, Math.min(x, window.innerWidth - w - 8))}px`;
   el.noteMenu.style.top = `${Math.max(6, Math.min(y, window.innerHeight - h - 8))}px`;
 }
@@ -490,8 +547,38 @@ el.noteMenu.addEventListener('click', async (ev) => {
   if (act === 'rename') await renameNoteById(id);
   else if (act === 'copy-link') copyNoteLink(id);
   else if (act === 'clone') await cloneNote(id);
+  else if (act === 'reveal') await revealInExplorer(id);
+  else if (act === 'copy-path') await copyNotePath(id);
   else if (act === 'delete') await deleteNoteById(id);
 });
+
+/* ---------- 在系统文件管理器里定位 / 复制路径 ---------- */
+
+/** 把笔记 id（相对 notes 的路径，形如 "智慧转播/场地标定/x.md"）在资源管理器里选中 */
+async function revealInExplorer(relPath) {
+  if (!relPath) return;
+  try {
+    await api('/api/reveal', { method: 'POST', body: JSON.stringify({ path: relPath }) });
+  } catch (err) {
+    toast(`打开失败：${err.message}`, true);
+  }
+}
+
+/** 复制绝对路径（前端拼不出盘符，交给服务端回报真实路径） */
+async function copyNotePath(relPath) {
+  if (!relPath) return;
+  try {
+    const out = await api('/api/reveal', {
+      method: 'POST',
+      body: JSON.stringify({ path: relPath, dryRun: true }),
+    });
+    const full = out.path || relPath;
+    await navigator.clipboard.writeText(full);
+    toast(`已复制路径 ${full}`);
+  } catch (err) {
+    toast(`复制失败：${err.message}`, true);
+  }
+}
 
 /* ---------- 左上角 ＋ 菜单 ---------- */
 
