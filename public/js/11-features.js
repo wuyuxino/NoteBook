@@ -725,6 +725,7 @@ const PALETTE_COMMANDS = [
   { name: '写作热力图', hint: '全年', run: () => openDrawer('activity') },
   { name: '大纲', hint: '当前这一篇', run: () => openDrawer('outline') },
   { name: '反向链接', hint: '谁引用了这篇', run: () => openDrawer('backlink') },
+  { name: '孤立笔记', hint: '没有链接和标签的笔记', run: () => openDrawer('orphans') },
   { name: '回收站', hint: '已删除的笔记', run: () => openDrawer('trash') },
   { name: '最近修改', hint: '按时间倒序', run: () => openDrawer('recent') },
   { name: '收藏', hint: '星标笔记', run: () => openDrawer('stars') },

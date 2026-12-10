@@ -220,7 +220,7 @@ function openDrawer(mode) {
   el.drawer.classList.toggle('wide', mode === 'activity' || mode === 'graph');
   el.drawer.classList.toggle('history', mode === 'history' || mode === 'todo');
   el.drawer.classList.toggle('emoji-mode', mode === 'emoji');
-  const titles = { trash: '回收站', activity: '写作热力图', history: '历史版本', todo: '全部待办', outline: '大纲', backlink: '反向链接', assets: '附件清理', recent: '最近修改', stars: '收藏', tags: '标签', stats: '库概览', templates: '模板库', related: '相关笔记', graph: '关系图谱', emoji: '表情', jot: '小记' };
+  const titles = { trash: '回收站', activity: '写作热力图', history: '历史版本', todo: '全部待办', outline: '大纲', backlink: '反向链接', assets: '附件清理', recent: '最近修改', stars: '收藏', tags: '标签', stats: '库概览', templates: '模板库', related: '相关笔记', graph: '关系图谱', emoji: '表情', jot: '小记', orphans: '孤立笔记' };
   el.drawerTitle.textContent = titles[mode] || '大纲';
   if (mode === 'trash') renderTrash();
   else if (mode === 'assets') renderAssets();
@@ -237,6 +237,7 @@ function openDrawer(mode) {
   else if (mode === 'graph') renderGraph();
   else if (mode === 'emoji') renderEmoji();
   else if (mode === 'jot') renderJot();
+  else if (mode === 'orphans') renderOrphans();
   else renderOutline();
 }
 
@@ -474,7 +475,7 @@ function renderOutline() {
   }
 }
 
-/** 反向链接：哪些笔记用 [[双链]] 引用了当前这篇 */
+/** 反向链接：哪些笔记用 [[双链]] 引用了当前这篇；下面再列「提到但没链接」的行 */
 async function renderBacklinks() {
   const body = el.drawerBody;
   body.textContent = '';
@@ -483,6 +484,7 @@ async function renderBacklinks() {
     body.innerHTML = '<div class="drawer-empty">先打开一篇笔记</div>';
     return;
   }
+  const targetBase = noteBase(id);
   const loading = document.createElement('div');
   loading.className = 'drawer-empty';
   loading.textContent = '扫描引用这篇的笔记…';
@@ -506,42 +508,117 @@ async function renderBacklinks() {
   if (!data.items.length) {
     const empty = document.createElement('div');
     empty.className = 'drawer-empty';
-    empty.textContent = '还没有其他笔记链接到这篇。在别的笔记里写 `' + `[[${noteBase(id)}]]` + '` 就会出现在这里。';
+    empty.textContent = `还没有其他笔记链接到这篇。在别的笔记里写 [[${targetBase}]] 就会出现在这里。`;
     body.appendChild(empty);
-    return;
+  } else {
+    const list = document.createElement('div');
+    list.className = 'backlink-list';
+    for (const item of data.items) {
+      const row = makeRefRow(item.text || '（双链）', item.id + (item.heading ? ` · ${item.heading}` : ''), null);
+      row.style.cursor = 'pointer';
+      row.title = '打开这篇并定位到引用行';
+      const jump = document.createElement('button');
+      jump.type = 'button';
+      jump.className = 'todo-jump';
+      jump.title = '打开这篇并定位到引用行';
+      jump.textContent = '↗';
+      jump.addEventListener('click', (event) => {
+        event.stopPropagation();
+        jumpToBacklink(item);
+      });
+      row.appendChild(jump);
+      row.addEventListener('click', () => jumpToBacklink(item));
+      list.appendChild(row);
+    }
+    body.appendChild(list);
   }
 
-  const list = document.createElement('div');
-  list.className = 'backlink-list';
-  for (const item of data.items) {
-    const row = document.createElement('div');
-    row.className = 'backlink-row todo-row';
+  const mentions = data.mentions && data.mentions.items ? data.mentions : { count: 0, items: [] };
+  if (!mentions.count) return;
 
-    const main = document.createElement('div');
-    main.className = 'todo-main';
-    const text = document.createElement('span');
-    text.className = 'todo-text';
-    text.textContent = item.text || '（双链）';
-    const meta = document.createElement('span');
-    meta.className = 'todo-meta';
-    meta.textContent = item.id + (item.heading ? ` · ${item.heading}` : '');
-    main.append(text, meta);
+  const mhead = document.createElement('div');
+  mhead.className = 'hist-head';
+  mhead.style.marginTop = '14px';
+  mhead.innerHTML = `<b>${mentions.count} 处提到了这篇，但没写成双链</b>`
+    + '<span>点行尾的 ⛓ 把那处包成 <code>[[…]]</code>，点行本身跳到原文</span>';
+  body.appendChild(mhead);
 
-    const jump = document.createElement('button');
-    jump.type = 'button';
-    jump.className = 'todo-jump';
-    jump.title = '打开这篇并定位到引用行';
-    jump.textContent = '↗';
-    jump.addEventListener('click', (event) => {
+  const mlist = document.createElement('div');
+  mlist.className = 'backlink-list';
+  const shown = mentions.items.slice(0, 60);
+  for (const item of shown) {
+    const row = makeRefRow(item.text, item.id + (item.heading ? ` · ${item.heading}` : ''), () => jumpToMention(item));
+    row.style.cursor = 'pointer';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'todo-jump';
+    btn.title = `把这里转成 [[${targetBase}]]`;
+    btn.textContent = '⛓';
+    btn.addEventListener('click', (event) => {
       event.stopPropagation();
-      jumpToBacklink(item);
+      linkMention(item, targetBase);
     });
-
-    row.append(main, jump);
-    row.addEventListener('click', () => jumpToBacklink(item));
-    list.appendChild(row);
+    row.appendChild(btn);
+    mlist.appendChild(row);
   }
-  body.appendChild(list);
+  body.appendChild(mlist);
+
+  if (mentions.count > shown.length) {
+    const foot = document.createElement('div');
+    foot.className = 'hist-foot';
+    foot.textContent = `只显示前 ${shown.length} 处，共 ${mentions.count} 处`;
+    body.appendChild(foot);
+  }
+}
+
+/** 一行引用 / 提及的通用骨架：左边片段 + 来源，右边按钮由调用方补 */
+function makeRefRow(snippet, metaText, onJump) {
+  const row = document.createElement('div');
+  row.className = 'backlink-row todo-row';
+  const main = document.createElement('div');
+  main.className = 'todo-main';
+  const text = document.createElement('span');
+  text.className = 'todo-text';
+  text.textContent = snippet || '（空行）';
+  const meta = document.createElement('span');
+  meta.className = 'todo-meta';
+  meta.textContent = metaText;
+  main.append(text, meta);
+  row.appendChild(main);
+  if (onJump) row.addEventListener('click', onJump);
+  return row;
+}
+
+/** 跳到「提到但没链接」的那一行 */
+async function jumpToMention(item) {
+  if (state.currentId !== item.id) {
+    await flushSave();
+    await openNote(item.id);
+  }
+  jumpToLine(item.line);
+}
+
+/** 把某一行的提及就地包成 [[双链]] */
+async function linkMention(item, targetBase) {
+  if (state.currentId !== item.id) {
+    await flushSave();
+    await openNote(item.id);
+  }
+  const lines = el.editor.value.split('\n');
+  const raw = lines[item.line];
+  if (raw == null) { toast('这一行刚被改过，刷新列表再试', true); return; }
+  if (raw.includes(`[[${targetBase}]]`)) { toast('这一行已经链上了', true); return; }
+  let idx = item.index;
+  if (raw.slice(idx, idx + targetBase.length) !== targetBase) idx = raw.indexOf(targetBase);
+  if (idx < 0) { toast('没找到这个词，可能刚被改过', true); return; }
+  // item.index 是「行内偏移」，setRangeText 要的是全文偏移，得加上前面所有行
+  const lineStart = item.line === 0 ? 0 : lines.slice(0, item.line).join('\n').length + 1;
+  const start = lineStart + idx;
+  el.editor.focus();
+  el.editor.setRangeText(`[[${targetBase}]]`, start, start + targetBase.length, 'end');
+  markEdited();
+  closeDrawer();
+  setStatus(`已链到《${targetBase}》`, 'ok');
 }
 
 async function jumpToBacklink(item) {
@@ -574,6 +651,90 @@ function jumpToLine(lineNo) {
   el.editor.setSelectionRange(pos, pos);
   closeDrawer();
   setStatus(`跳到第 ${lineNo + 1} 行`);
+}
+
+/* ---------- 孤立笔记：既没链接也常没标签的那批 ---------- */
+
+const ORPHAN_GROUPS = [
+  { key: 'isolated', title: '完全孤立', desc: '没有出链、没有入链、没有标签' },
+  { key: 'noLink', title: '有标签但没链接', desc: '靠标签还能搜到，但不在双链网络里' },
+  { key: 'noTag', title: '有链接但没标签', desc: '顺双链走得到，按标签却搜不出来' },
+];
+
+async function renderOrphans() {
+  const body = el.drawerBody;
+  body.textContent = '';
+  const loading = document.createElement('div');
+  loading.className = 'drawer-empty';
+  loading.textContent = '扫描链接与标签…';
+  body.appendChild(loading);
+
+  let data;
+  try {
+    data = await api('/api/notes/orphans');
+  } catch (err) {
+    body.innerHTML = `<div class="drawer-empty">读取失败：${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  body.textContent = '';
+
+  const totalHits = ORPHAN_GROUPS.reduce((n, g) => n + (data[g.key] || []).length, 0);
+  const head = document.createElement('div');
+  head.className = 'hist-head';
+  head.innerHTML = `<b>${data.total} 篇里有 ${totalHits} 篇需要整理</b>`
+    + '<span>口算口径：出链 = 本篇写了 [[别的笔记]]；入链 = 别的笔记写了 [[本篇]]</span>';
+  body.appendChild(head);
+
+  if (!totalHits) {
+    const empty = document.createElement('div');
+    empty.className = 'drawer-empty';
+    empty.textContent = '很干净——每篇笔记至少有链接或有标签。';
+    body.appendChild(empty);
+    return;
+  }
+
+  for (const g of ORPHAN_GROUPS) {
+    const items = data[g.key] || [];
+    if (!items.length) continue;
+    const section = document.createElement('div');
+    section.className = 'hist-head';
+    section.style.marginTop = '14px';
+    section.innerHTML = `<b>${g.title}（${items.length}）</b><span>${g.desc}</span>`;
+    body.appendChild(section);
+
+    const list = document.createElement('div');
+    list.className = 'backlink-list';
+    for (const item of items.slice(0, 80)) {
+      const meta = `出 ${item.out} · 入 ${item.in} · 标签 ${item.tags} · ${fmtTime(item.mtime)}`;
+      const row = makeRefRow(item.id, meta, async () => {
+        await flushSave();
+        await openNote(item.id);
+        closeDrawer();
+      });
+      row.style.cursor = 'pointer';
+      row.title = `打开《${item.id}》`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'todo-jump';
+      btn.title = '打开这篇';
+      btn.textContent = '↗';
+      btn.addEventListener('click', async (event) => {
+        event.stopPropagation();
+        await flushSave();
+        await openNote(item.id);
+        closeDrawer();
+      });
+      row.appendChild(btn);
+      list.appendChild(row);
+    }
+    body.appendChild(list);
+    if (items.length > 80) {
+      const foot = document.createElement('div');
+      foot.className = 'hist-foot';
+      foot.textContent = `只显示前 80 篇，共 ${items.length} 篇`;
+      body.appendChild(foot);
+    }
+  }
 }
 
 /* ---------- 抽屉通用：笔记行 ---------- */
@@ -754,7 +915,7 @@ function renderTemplates() {
   body.textContent = '';
   const tip = document.createElement('div');
   tip.className = 'drawer-group';
-  tip.textContent = '内置骨架：「新建」按模板开一篇，「插入」追加到当前笔记光标处。';
+  tip.textContent = '内置骨架：「新建」按模板开一篇，「插入」追加到当前笔记光标处。{{date}} {{time}} {{weekday}} {{title}} {{folder}} 会自动换成实际值，{{cursor}} 决定光标落点。';
   body.appendChild(tip);
   for (const tpl of NOTE_TEMPLATES) {
     const row = document.createElement('div');

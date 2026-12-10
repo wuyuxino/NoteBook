@@ -373,3 +373,97 @@ test('/api/reveal：只认 notes 内的相对路径，dryRun 不弹窗', async (
     await new Promise((r) => server.close(r));
   }
 });
+
+/* ------------------------------------------------------------------ *
+ *  未链接提及：提到名字但没写 [[ ]]
+ * ------------------------------------------------------------------ */
+
+test('scanMentions：只认正文里的裸提及，双链行与代码不算', async () => {
+  write('提及目标笔记', '# 提及目标笔记\n\n正文\n');
+  write('提及来源', [
+    '# 提及来源',
+    '',
+    '这里提到提及目标笔记但没写链接',
+    '',
+    '这里 [[提及目标笔记]] 已经链上了',
+    '',
+    '```js',
+    '// 代码块里的提及目标笔记不算',
+    '```',
+    '',
+    '行内代码 `提及目标笔记` 也不算',
+    '',
+  ].join('\n'));
+
+  const mentions = await srv.scanMentions('提及目标笔记');
+  assert.strictEqual(mentions.count, 1);
+  assert.strictEqual(mentions.items[0].id, '提及来源');
+  assert.strictEqual(mentions.items[0].line, 2);
+  // index 要指向原行里名字的起点，前端靠它把这一处包成 [[...]]
+  assert.strictEqual(mentions.items[0].index, 4);
+
+  // 同一行里写成双链的归反向链接，不该重复出现在提及里
+  const back = await srv.scanBacklinks('提及目标笔记');
+  assert.strictEqual(back.count, 1);
+  assert.strictEqual(back.items[0].line, 4);
+});
+
+/* ------------------------------------------------------------------ *
+ *  孤立笔记：按「有链接 / 有标签」分桶
+ * ------------------------------------------------------------------ */
+
+test('scanOrphanNotes：完全孤立 / 只缺链接 / 只缺标签 各归各桶', async () => {
+  write('孤岛笔记丙', '# 孤岛笔记丙\n\n什么都没有\n');
+  write('有标签笔记丁', '# 有标签笔记丁\n\n正文 #孤测标签\n');
+  write('有链接笔记戊', '# 有链接笔记戊\n\n见 [[标签甲]]\n');
+
+  const data = await srv.scanOrphanNotes();
+  const ids = (key) => data[key].map((n) => n.id);
+
+  assert.ok(ids('isolated').includes('孤岛笔记丙'));
+  assert.ok(ids('noLink').includes('有标签笔记丁'), '有标签没链接应落在 noLink');
+  assert.ok(ids('noTag').includes('有链接笔记戊'), '有链接没标签应落在 noTag');
+  assert.ok(!ids('noTag').includes('有标签笔记丁'), '有标签的不该算缺标签');
+  assert.strictEqual(data.counts.isolated, data.isolated.length);
+  assert.ok(data.total >= 3);
+});
+
+test('GET /api/notes/orphans 与 /api/backlinks.mentions 都通', async () => {
+  write('接口目标笔记', '# 接口目标笔记\n\n正文\n');
+  write('接口来源笔记', '# 接口来源笔记\n\n顺手提到接口目标笔记\n');
+  const server = srv.httpServer.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const { port } = server.address();
+  try {
+    const orphans = await new Promise((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port, path: '/api/notes/orphans' }, (res) => {
+        let buf = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => { buf += c; });
+        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(buf) }));
+      }).on('error', reject);
+    });
+    assert.strictEqual(orphans.status, 200);
+    assert.strictEqual(typeof orphans.body.counts.isolated, 'number');
+    assert.ok(Array.isArray(orphans.body.noTag));
+
+    const back = await new Promise((resolve, reject) => {
+      http.get({
+        host: '127.0.0.1',
+        port,
+        path: `/api/backlinks?id=${encodeURIComponent('接口目标笔记')}`,
+      }, (res) => {
+        let buf = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => { buf += c; });
+        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(buf) }));
+      }).on('error', reject);
+    });
+    assert.strictEqual(back.status, 200);
+    assert.strictEqual(back.body.count, 0);
+    assert.strictEqual(back.body.mentions.count, 1);
+    assert.strictEqual(back.body.mentions.items[0].id, '接口来源笔记');
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});

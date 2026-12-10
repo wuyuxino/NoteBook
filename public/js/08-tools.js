@@ -277,6 +277,64 @@ el.editor.addEventListener('keydown', (event) => {
   markEdited();
 });
 
+/* ---------- Excel / WPS 复制出来的表格（制表符分隔）→ Markdown 表格 ---------- */
+
+/** 逐字符解析 TSV：Excel 会用 "..." 包住含 \t / 换行的单元格，"" 表示一个引号 */
+function parseTsv(text) {
+  const src = String(text).replace(/\r\n?/g, '\n');
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') { cell += '"'; i += 1; } else quoted = false;
+      } else cell += ch;
+      continue;
+    }
+    if (ch === '"' && cell === '') { quoted = true; continue; }
+    if (ch === '\t') { row.push(cell); cell = ''; continue; }
+    if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; continue; }
+    cell += ch;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+
+const TSV_NUM_RE = /^-?[\d,]+(\.\d+)?%?$/;
+
+/** 返回 Markdown 表格；判定不成表（单行 / 单列）时返回空串，让默认粘贴接手 */
+function tsvToMarkdown(text) {
+  const rows = parseTsv(text).filter((r) => r.some((c) => String(c).trim() !== ''));
+  if (rows.length < 2) return '';
+  const width = Math.max(...rows.map((r) => r.length));
+  if (width < 2) return '';
+  const cells = rows.map((r) => {
+    const line = [];
+    for (let i = 0; i < width; i += 1) line.push(String(r[i] == null ? '' : r[i]).trim());
+    return line;
+  });
+  // 整列为空（Excel 多选了一列）就丢掉
+  const keep = [];
+  for (let c = 0; c < width; c += 1) if (cells.some((r) => r[c] !== '')) keep.push(c);
+  if (keep.length < 2) return '';
+
+  const esc = (s) => s.replace(/\|/g, '\\|').replace(/\n/g, '<br>');
+  const head = cells[0];
+  const body = cells.slice(1);
+  const header = keep.map((c) => esc(head[c]) || ' ');
+  // 整列都是数字的右对齐，其余左对齐
+  const align = keep.map((c) => {
+    const vals = body.map((r) => r[c]).filter((v) => v !== '');
+    return vals.length && vals.every((v) => TSV_NUM_RE.test(v)) ? '---:' : '---';
+  });
+  const out = [`| ${header.join(' | ')} |`, `| ${align.join(' | ')} |`];
+  for (const r of body) out.push(`| ${keep.map((c) => esc(r[c])).join(' | ')} |`);
+  return out.join('\n');
+}
+
 el.editor.addEventListener('paste', async (event) => {
   const cd = event.clipboardData;
   const items = cd && cd.items;
@@ -292,6 +350,21 @@ el.editor.addEventListener('paste', async (event) => {
 
   // 从网页 / 公众号 / 语雀复制来的富文本：转成纯 Markdown 再插入，避免满屏 <font> 标签
   if (event.shiftKey || !cd || typeof cd.getData !== 'function') return;
+  const plainRaw = cd.getData('text/plain') || '';
+
+  // Excel / WPS 复制时同时带 HTML 和制表符文本，HTML 那份只有样式没用，优先按 TSV 转表
+  if (plainRaw.indexOf('\t') >= 0) {
+    const table = tsvToMarkdown(plainRaw);
+    if (table) {
+      event.preventDefault();
+      const start = el.editor.selectionStart;
+      el.editor.setRangeText(table, start, el.editor.selectionEnd, 'end');
+      markEdited();
+      toast(`已把表格转成 Markdown（${table.split('\n').length - 2} 行）`);
+      return;
+    }
+  }
+
   const html = cd.getData('text/html');
   let md = '';
   let fromHtml = false;
@@ -299,10 +372,9 @@ el.editor.addEventListener('paste', async (event) => {
     md = htmlToMarkdown(html);
     fromHtml = true;
   } else {
-    const plain = cd.getData('text/plain') || '';
     // 纯文本里若带全 1 的有序列表，规范化序号；不含列表项则放行默认粘贴
-    if (!/\d+[.)]\s+\S/.test(plain)) return;
-    md = plain;
+    if (!/\d+[.)]\s+\S/.test(plainRaw)) return;
+    md = plainRaw;
   }
   md = normalizeOrderedLists(md);
   if (!md.trim()) return;

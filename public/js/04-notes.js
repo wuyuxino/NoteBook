@@ -164,12 +164,11 @@ async function createNote(opts = {}) {
 /** 一键日记：按当天日期新建一篇，预置待办 + 记录骨架 */
 async function newDiaryNote() {
   await flushSave();
-  const now = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const date = dateStr(new Date());
   const folder = state.selectedFolder;
   const name = folder ? `${folder}/${date}` : date;
-  const content = `# ${date}\n\n## 待办\n- [ ] \n\n## 记录\n\n`;
+  const diary = NOTE_TEMPLATES.find((t) => t.id === 'diary');
+  const content = applyTemplateVars(diary.body(), templateVars(folder, date)).text;
   try {
     const res = await api('/api/notes', jsonPost({ content, name }));
     state.selectedFolder = folder;
@@ -198,25 +197,54 @@ async function createNamedNote(name) {
 
 /* ---------- 模板库：内置骨架，可按模板新建或插入当前笔记 ---------- */
 
+const TEMPLATE_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+/**
+ * 模板里能用的占位变量：{{date}} {{time}} {{weekday}} {{title}} {{folder}}
+ * 另有 {{cursor}}：替换后光标落在这里，不会留在正文里。
+ */
+function templateVars(folder, title) {
+  const now = new Date();
+  return {
+    date: dateStr(now),
+    time: `${pad(now.getHours())}:${pad(now.getMinutes())}`,
+    weekday: TEMPLATE_WEEKDAYS[now.getDay()],
+    title: title || '',
+    folder: folder || '根目录',
+  };
+}
+
+/** 把 {{xx}} 换成实际值；未识别的占位符原样留着，方便用户自己加 */
+function applyTemplateVars(text, vars) {
+  const out = String(text).replace(/\{\{\s*(date|time|weekday|title|folder)\s*\}\}/g, (m, key) => (
+    vars[key] === undefined ? m : String(vars[key])
+  ));
+  const CURSOR = '{{cursor}}';
+  const ci = out.indexOf(CURSOR);
+  if (ci >= 0) return { text: out.slice(0, ci) + out.slice(ci + CURSOR.length), caret: ci };
+  return { text: out, caret: null };
+}
+
 const NOTE_TEMPLATES = [
-  { id: 'diary', name: '日记', desc: '待办 + 当日记录', body: () => {
-    const d = dateStr(new Date());
-    return `# ${d}\n\n## 待办\n- [ ] \n\n## 记录\n\n`;
-  } },
+  { id: 'diary', name: '日记', desc: '待办 + 当日记录', body: () => [
+    '# {{date}}', '', '> {{weekday}}', '',
+    '## 待办', '- [ ] {{cursor}}', '', '## 记录', '',
+  ].join('\n') },
   { id: 'meeting', name: '会议记录', desc: '参会 / 议题 / 结论 / 行动项', body: () => [
-    '# 会议记录', '', '**时间：** ', '**参会：** ', '',
-    '## 议题', '- ', '', '## 结论', '', '## 行动项', '- [ ] ', '',
+    '# 会议记录', '', '**时间：** {{date}} {{time}}', '**参会：** ', '**分类：** {{folder}}', '',
+    '## 议题', '- {{cursor}}', '', '## 结论', '', '## 行动项', '- [ ] ', '',
   ].join('\n') },
   { id: 'todo', name: '待办清单', desc: '分组待办事项', body: () => [
-    '# 待办清单', '', '## 进行中', '- [ ] ', '', '## 待安排', '- [ ] ', '',
+    '# 待办清单', '', '**创建：** {{date}} {{weekday}}', '',
+    '## 进行中', '- [ ] {{cursor}}', '', '## 待安排', '- [ ] ', '',
   ].join('\n') },
   { id: 'book', name: '读书笔记', desc: '摘录 + 心得', body: () => [
-    '# 读书笔记', '', '**书名：** ', '**作者：** ', '',
-    '## 摘录', '> ', '', '## 心得', '',
+    '# 读书笔记', '', '**书名：** ', '**作者：** ', '**开始：** {{date}}', '',
+    '## 摘录', '> {{cursor}}', '', '## 心得', '',
   ].join('\n') },
   { id: 'week', name: '周计划', desc: '目标 / 重点 / 回顾', body: () => [
-    '# 周计划', '', '## 本周目标', '- ', '',
-    '## 重点事项', '- [ ] ', '', '## 回顾', '',
+    '# 周计划', '', '**起始：** {{date}}（{{weekday}}）', '',
+    '## 本周目标', '- {{cursor}}', '', '## 重点事项', '- [ ] ', '', '## 回顾', '',
   ].join('\n') },
 ];
 
@@ -224,12 +252,14 @@ async function createNoteFromTemplate(tpl) {
   await flushSave();
   const folder = state.selectedFolder;
   const name = folder ? `${folder}/${tpl.name}` : tpl.name;
+  const built = applyTemplateVars(tpl.body(), templateVars(folder, tpl.name));
   try {
-    const res = await api('/api/notes', jsonPost({ content: tpl.body(), name }));
+    const res = await api('/api/notes', jsonPost({ content: built.text, name }));
     state.selectedFolder = folder;
     expandTo(folder);
     await refreshNotes();
     await openNote(res.id, { focus: true });
+    if (built.caret !== null) el.editor.setSelectionRange(built.caret, built.caret);
     closeDrawer();
     toast(`已按《${tpl.name}》模板新建`);
   } catch (err) {
@@ -239,7 +269,15 @@ async function createNoteFromTemplate(tpl) {
 
 function insertTemplate(tpl) {
   if (!state.currentId) { toast('请先打开一篇笔记再插入模板', true); return; }
-  insertSnippet(tpl.body());
+  const folder = noteParent(state.currentId);
+  const built = applyTemplateVars(tpl.body(), templateVars(folder, noteBase(state.currentId)));
+  insertSnippet(built.text);
+  if (built.caret !== null) {
+    // insertSnippet 会把光标放到整段末尾，这里按模板里的 {{cursor}} 位置挪回去
+    const value = el.editor.value;
+    const at = value.lastIndexOf(built.text);
+    if (at >= 0) el.editor.setSelectionRange(at + built.caret, at + built.caret);
+  }
   closeDrawer();
   toast(`已插入《${tpl.name}》模板`);
 }

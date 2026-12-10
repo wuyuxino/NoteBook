@@ -797,6 +797,163 @@ async function scanBacklinks(targetId) {
   return { target: targetId, count: items.length, items };
 }
 
+/**
+ * 未链接提及：正文里出现了「本篇笔记名」但没有写成 [[双链]] 的行。
+ * 已经写成双链的行归反向链接，这里不再重复；行内代码与代码块不算。
+ * index 是该行里笔记名的起始下标，前端据此把那一处包成 [[...]]。
+ */
+async function scanMentions(targetId) {
+  const base = targetId.includes('/') ? targetId.slice(targetId.lastIndexOf('/') + 1) : targetId;
+  const items = [];
+  if (base.length < 2) return { target: targetId, count: 0, items };
+  const MAX_ITEMS = 300;
+
+  async function walk(dir, prefix) {
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (items.length >= MAX_ITEMS) return;
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'assets' || entry.name === '.trash' || entry.name === '.history') continue;
+        await walk(full, prefix ? `${prefix}/${entry.name}` : entry.name);
+        continue;
+      }
+      if (!entry.name.toLowerCase().endsWith('.md')) continue;
+      const id = prefix ? `${prefix}/${entry.name.slice(0, -3)}` : entry.name.slice(0, -3);
+      if (id === targetId) continue;
+      let content;
+      try {
+        content = (await getCachedNote(id, full)).content;
+      } catch { continue; }
+
+      const lines = content.split('\n');
+      let inCode = false;
+      let heading = '';
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (/^\s*```/.test(line)) { inCode = !inCode; continue; }
+        if (inCode) continue;
+        if (line.indexOf(base) < 0) {
+          const h = /^#{1,6}\s+(.+)$/.exec(line);
+          if (h) heading = h[1].trim().replace(/[#`*_]/g, '').trim();
+          continue;
+        }
+        const h = /^#{1,6}\s+(.+)$/.exec(line);
+        if (h) heading = h[1].trim().replace(/[#`*_]/g, '').trim();
+
+        // 把行内代码与已有双链替换成等长空格，长度不变才能把下标映射回原行
+        let masked = line.replace(/`[^`]*`/g, (m) => ' '.repeat(m.length));
+        let linkedHere = false;
+        masked = masked.replace(/\[\[([^\]\n]+)\]\]/g, (m, inner) => {
+          const t = String(inner).trim();
+          if (t === targetId || t === base) linkedHere = true;
+          return ' '.repeat(m.length);
+        });
+        if (linkedHere) continue;
+
+        const idx = masked.indexOf(base);
+        if (idx < 0) continue;
+        const snippet = line.replace(/\s+/g, ' ').trim().slice(0, 120);
+        items.push({ id, line: i, index: idx, text: snippet, heading });
+        if (items.length >= MAX_ITEMS) return;
+      }
+    }
+  }
+
+  await walk(NOTES_DIR, '');
+  items.sort((a, b) => a.id.localeCompare(b.id, 'zh') || a.line - b.line);
+  return { target: targetId, count: items.length, items };
+}
+
+/* ---------- 孤立笔记：没有任何链接与标签、容易被遗忘的笔记 ---------- */
+
+/**
+ * 把全库双链扫一遍，得到每篇笔记的出链与入链，再按「有没有标签」分桶。
+ * 分类口径：
+ *   isolated  零出链、零入链、零标签 —— 真正的孤岛
+ *   noLink    有标签但完全没有链接 —— 靠标签还找得到
+ *   noTag     有链接但没有任何标签 —— 找得到，但检索时容易漏
+ */
+async function scanOrphanNotes() {
+  const notes = await listNotes();
+  const byBase = new Map();
+  const byId = new Map();
+  for (const n of notes) {
+    const base = n.id.includes('/') ? n.id.slice(n.id.lastIndexOf('/') + 1) : n.id;
+    byId.set(n.id, n);
+    if (!byBase.has(base)) byBase.set(base, n.id);
+  }
+  const outLinks = new Map();
+  const inLinks = new Map();
+  const resolve = (t) => (byId.has(t) ? t : (byBase.get(t) || null));
+
+  async function walk(dir, prefix) {
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      if (entry.isDirectory()) {
+        if (entry.name === 'assets' || entry.name === '.trash' || entry.name === '.history') continue;
+        await walk(path.join(dir, entry.name), prefix ? `${prefix}/${entry.name}` : entry.name);
+        continue;
+      }
+      if (!entry.name.toLowerCase().endsWith('.md')) continue;
+      const id = prefix ? `${prefix}/${entry.name.slice(0, -3)}` : entry.name.slice(0, -3);
+      let cached;
+      try { cached = await getCachedNote(id, path.join(dir, entry.name)); } catch { continue; }
+      const lines = cached.content.split('\n');
+      let inCode = false;
+      for (const line of lines) {
+        if (/^\s*```/.test(line)) { inCode = !inCode; continue; }
+        if (inCode) continue;
+        const clean = line.replace(/`[^`]*`/g, ' ');
+        WIKI_LINK_RE.lastIndex = 0;
+        let m;
+        while ((m = WIKI_LINK_RE.exec(clean))) {
+          const target = resolve(String(m[1]).trim());
+          if (!target || target === id) continue;
+          if (!outLinks.has(id)) outLinks.set(id, new Set());
+          outLinks.get(id).add(target);
+          if (!inLinks.has(target)) inLinks.set(target, new Set());
+          inLinks.get(target).add(id);
+        }
+      }
+    }
+  }
+  await walk(NOTES_DIR, '');
+
+  const buckets = { isolated: [], noLink: [], noTag: [] };
+  for (const n of notes) {
+    const out = outLinks.get(n.id) || new Set();
+    const inb = inLinks.get(n.id) || new Set();
+    const tags = n.tags || [];
+    const row = {
+      id: n.id, folder: n.folder, mtime: n.mtime,
+      out: out.size, in: inb.size, tags: tags.length,
+    };
+    if (!out.size && !inb.size && !tags.length) buckets.isolated.push(row);
+    else if (!out.size && !inb.size) buckets.noLink.push(row);
+    else if (!tags.length) buckets.noTag.push(row);
+  }
+  const byTime = (a, b) => a.mtime - b.mtime; // 最久没动过的排前面
+  for (const key of Object.keys(buckets)) buckets[key].sort(byTime);
+  return {
+    total: notes.length,
+    counts: {
+      isolated: buckets.isolated.length,
+      noLink: buckets.noLink.length,
+      noTag: buckets.noTag.length,
+    },
+    ...buckets,
+  };
+}
+
 /* ---------- 关系图谱：汇总所有 [[双链]]，返回节点与边 ---------- */
 async function buildGraph() {
   const notes = await listNotes();
@@ -1847,12 +2004,23 @@ async function handleApi(req, res, url) {
     }
   }
 
-  // 反向链接：哪些笔记用 [[双链]] 引用了当前这篇
+  // 反向链接：哪些笔记用 [[双链]] 引用了当前这篇；顺带给出「提到但没链接」的行
   if (route === '/api/backlinks' && req.method === 'GET') {
     const id = normalizeId(idParam);
     if (!id) return sendJson(res, 400, { error: '笔记名不合法' });
     try {
-      return sendJson(res, 200, await scanBacklinks(id));
+      const data = await scanBacklinks(id);
+      data.mentions = await scanMentions(id);
+      return sendJson(res, 200, data);
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
+    }
+  }
+
+  // 孤立笔记：按「有链接 / 有标签」分桶，给定期清理用
+  if (route === '/api/notes/orphans' && req.method === 'GET') {
+    try {
+      return sendJson(res, 200, await scanOrphanNotes());
     } catch (err) {
       return sendJson(res, 500, { error: err.message });
     }
@@ -2448,6 +2616,10 @@ module.exports = {
   renameFolder,
   moveFolder,
   createFolder,
+  // 链接分析（测试里直接调，免起服务）
+  scanBacklinks,
+  scanMentions,
+  scanOrphanNotes,
   // 打包
   buildZip,
   // 实时事件（测试里验证 fs.watch → SSE 链路）
