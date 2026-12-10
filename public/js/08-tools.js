@@ -305,10 +305,16 @@ function parseTsv(text) {
 
 const TSV_NUM_RE = /^-?[\d,]+(\.\d+)?%?$/;
 
-/** 返回 Markdown 表格；判定不成表（单行 / 单列）时返回空串，让默认粘贴接手 */
+/** 返回 Markdown 表格；判定不成表（单行 / 单列 / 缩进代码）时返回空串，让默认粘贴接手 */
 function tsvToMarkdown(text) {
   const rows = parseTsv(text).filter((r) => r.some((c) => String(c).trim() !== ''));
   if (rows.length < 2) return '';
+  // 首行自己就得带制表符：表格的表头一行必然是多个单元格，
+  // 而用制表符缩进的代码，第一行（include / 函数头）通常一格都没有。
+  if (rows[0].length < 2) return '';
+  // 多行几乎都是「行首缩进」起头的（首格为空、后面还有内容），那是代码不是表格
+  const indented = rows.filter((r) => r.length > 1 && String(r[0]).trim() === '').length;
+  if (indented >= Math.max(2, rows.length * 0.3)) return '';
   const width = Math.max(...rows.map((r) => r.length));
   if (width < 2) return '';
   const cells = rows.map((r) => {
@@ -335,6 +341,12 @@ function tsvToMarkdown(text) {
   return out.join('\n');
 }
 
+/** 光标是否落在 ``` 围栏代码块里：只数它前面的围栏行，奇数即在块内 */
+function caretInFence(pos) {
+  const before = el.editor.value.slice(0, pos);
+  return ((before.match(/^\s*```/gm) || []).length % 2) === 1;
+}
+
 el.editor.addEventListener('paste', async (event) => {
   const cd = event.clipboardData;
   const items = cd && cd.items;
@@ -353,7 +365,8 @@ el.editor.addEventListener('paste', async (event) => {
   const plainRaw = cd.getData('text/plain') || '';
 
   // Excel / WPS 复制时同时带 HTML 和制表符文本，HTML 那份只有样式没用，优先按 TSV 转表
-  if (plainRaw.indexOf('\t') >= 0) {
+  // 但代码块里粘贴要保持原样（缩进代码也带制表符），别转成表
+  if (plainRaw.indexOf('\t') >= 0 && !caretInFence(el.editor.selectionStart)) {
     const table = tsvToMarkdown(plainRaw);
     if (table) {
       event.preventDefault();
