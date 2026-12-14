@@ -122,6 +122,7 @@ async function openNote(id, { focus = false } = {}) {
   state.fileStat = typeof data.mtime === 'number' ? { mtime: data.mtime } : null;
   state.selectedFolder = noteParent(id);
   el.editor.value = data.content;
+  resetCharsBaseline(id, data.content);
   el.noteName.value = noteBase(id);
   el.savedAt.textContent = fmtTime(data.mtime);
   localStorage.setItem(LS.last, id);
@@ -688,6 +689,7 @@ async function saveNow() {
     });
     state.savedSeq = Math.max(state.savedSeq, seq);
     state.lastSaveAt = Date.now();
+    bumpTodayFromSave(id, content);
     if (saved && typeof saved.mtime === 'number' && state.currentId === id) {
       state.fileStat = { mtime: saved.mtime };
     }
@@ -801,6 +803,7 @@ async function reloadCurrentFromDisk() {
     state.editSeq = 0;
     state.savedSeq = 0;
     el.editor.value = data.content;
+    resetCharsBaseline(id, data.content);
     state.fileStat = { mtime: data.mtime };
     el.savedAt.textContent = fmtTime(data.mtime);
     renderPreview(true);   // 整篇换内容，走全量

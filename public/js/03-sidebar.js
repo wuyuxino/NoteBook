@@ -659,6 +659,7 @@ async function onSelAction(act) {
       if (res.changed && res.changed.includes(state.currentId)) {
         const data = await api(`/api/note?id=${encodeURIComponent(state.currentId)}`);
         el.editor.value = data.content;
+        resetCharsBaseline(state.currentId, data.content);
         state.fileStat = { mtime: data.mtime };
         state.editSeq = 0;
         state.savedSeq = 0;
@@ -896,8 +897,14 @@ function patchPreview(nextHtml) {
   for (let i = p; i < oldNodes.length - s; i += 1) oldNodes[i].remove();
 }
 
+let lastColsSig = null;
+
 function renderPreview(full = false) {
   if (blockEditState || cellEditState || inlineEditState) return;   // 正在就地编辑时不要重绘，否则编辑框会被冲掉
+  // 表格列宽指令行（<!-- nb:cols … -->）变了必须整篇重建：patchPreview 的签名比较
+  // 认不出 colgroup 的变化，撤销/手改指令行后列宽会停在旧值
+  const colsSig = (el.editor.value.match(/<!--\s*nb:cols\s+[^>]*-->/gi) || []).join('|');
+  if (colsSig !== lastColsSig) { lastColsSig = colsSig; full = true; }
   knownNotes = new Set();
   for (const n of state.notes) { knownNotes.add(n.id); knownNotes.add(noteBase(n.id)); }
   if (state.currentId) { knownNotes.add(state.currentId); knownNotes.add(noteBase(state.currentId)); }
@@ -915,6 +922,7 @@ function renderPreview(full = false) {
   }
   scheduleMermaid();
   setupHtmlFrames();
+  if (typeof decorateTables === 'function') decorateTables();   // 管道表挂上「＋行 / ＋列 / ×」
   setupFoldTitleHooks();
   markBlockImages();
   markMissingMedia();
@@ -945,6 +953,89 @@ function updateWordCount() {
   const rt = fmtReadTime(count);
   el.readTime.hidden = !rt;
   el.readTime.textContent = rt ? `· ${rt}` : '';
+  renderTodayGoal();
+}
+
+/* ---------- 今日写作进度（本地累计，只记「新增」字数） ----------
+ * 每次保存时对比这篇上一次保存的字数，正数差值累加进当天的桶；
+ * 存在 localStorage（`nb_today_chars`），跨刷新 / 重开还在，换天自动清零。
+ * 目标默认 2000 字，双击状态栏那条进度可以改。 */
+const TODAY_GOAL_KEY = 'nb_goal_chars';
+const TODAY_CHARS_KEY = 'nb_today_chars';
+
+function todayKey() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function todayGoalChars() {
+  const v = Number(localStorage.getItem(TODAY_GOAL_KEY));
+  return Number.isFinite(v) && v > 0 ? v : 2000;
+}
+
+function readTodayBucket() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TODAY_CHARS_KEY) || '{}');
+    if (raw && raw.date === todayKey() && Number.isFinite(raw.chars)) return raw;
+  } catch { /* 坏数据当没有 */ }
+  return { date: todayKey(), chars: 0 };
+}
+
+function addTodayChars(delta) {
+  if (!delta || delta < 0) return;
+  const bucket = readTodayBucket();
+  bucket.chars += delta;
+  try { localStorage.setItem(TODAY_CHARS_KEY, JSON.stringify(bucket)); } catch { /* 配额满了就算了 */ }
+  renderTodayGoal();
+}
+
+/* 每篇「上一次保存时的字数」基线：只有比它多出来的部分才算今天新写的。
+ * 整篇换内容（打开另一篇 / 磁盘重载 / 历史回滚）时要重置，避免把旧内容算成今天写的。 */
+const charsBaseline = new Map();
+
+function plainCharCount(text) {
+  return (text || '').replace(/\s/g, '').length;
+}
+
+function resetCharsBaseline(id, content) {
+  if (!id) return;
+  charsBaseline.set(id, plainCharCount(content));
+}
+
+function bumpTodayFromSave(id, content) {
+  if (!id) return;
+  const now = plainCharCount(content);
+  const prev = charsBaseline.get(id);
+  if (typeof prev === 'number' && now > prev) addTodayChars(now - prev);
+  charsBaseline.set(id, now);
+}
+
+function renderTodayGoal() {
+  if (!el.todayGoal) return;
+  const bucket = readTodayBucket();
+  const goal = todayGoalChars();
+  const pct = Math.max(0, Math.min(100, (bucket.chars / goal) * 100));
+  el.todayGoal.hidden = false;
+  el.todayGoal.classList.toggle('done', bucket.chars >= goal);
+  if (el.todayGoalBar) el.todayGoalBar.style.width = `${pct}%`;
+  if (el.todayGoalText) el.todayGoalText.textContent = `今日 ${bucket.chars} / ${goal} 字`;
+  el.todayGoal.title = `今日累计新增 ${bucket.chars} 字，目标 ${goal} 字（双击改目标）`;
+}
+
+/** 双击状态栏那条进度改目标字数；留空恢复默认 2000 */
+function bindTodayGoal() {
+  if (!el.todayGoal) return;
+  el.todayGoal.addEventListener('dblclick', () => {
+    const cur = String(todayGoalChars());
+    const input = window.prompt('今日写作目标（字数，留空恢复 2000）', cur);
+    if (input === null) return;
+    const n = Number(input.replace(/[^\d]/g, ''));
+    if (input.trim() === '' || !Number.isFinite(n) || n <= 0) localStorage.removeItem(TODAY_GOAL_KEY);
+    else localStorage.setItem(TODAY_GOAL_KEY, String(Math.min(99999, Math.round(n))));
+    renderTodayGoal();
+    toast(`今日目标：${todayGoalChars()} 字`);
+  });
 }
 
 function schedulePreview() {
@@ -972,6 +1063,35 @@ function markEdited() {
 
 /** 程序化改写正文并保持光标位置 */
 function applyText(newValue, caret) {
+  const ed = el.editor;
+  const oldValue = ed.value;
+  // 尽量走「最小差异 + execCommand('insertText')」：整段赋值 el.editor.value 会清空浏览器原生撤销栈，
+  // 结果就是刚敲完一句话按回车（列表续行、加粗、粘贴转表等）之后，Ctrl+Z 一点反应都没有。
+  // 焦点在编辑区、预览区（点表格格内编辑 / 点预览里的块）或空焦点时都可以这样写；
+  // 焦点在命令面板等输入框里时仍走整段赋值，免得抢焦点。
+  const ae = document.activeElement;
+  const focusOk = ae === ed || !ae || ae === document.body || (el.preview && el.preview.contains(ae));
+  if (newValue !== oldValue && focusOk && typeof replaceEditorText === 'function') {
+    const max = Math.min(oldValue.length, newValue.length);
+    let p = 0;
+    while (p < max && oldValue[p] === newValue[p]) p += 1;
+    let tail = 0;
+    while (tail < max - p && oldValue[oldValue.length - 1 - tail] === newValue[newValue.length - 1 - tail]) tail += 1;
+    const oldMid = oldValue.length - p - tail;
+    const newMid = newValue.length - p - tail;
+    const text = newValue.slice(p, newValue.length - tail);
+    // 改动太大（清理 HTML、整篇替换）就不折腾撤销栈了，直接赋值更快
+    if (newMid < 20000) {
+      if (Array.isArray(caret)) {
+        if (replaceEditorText(text, p, p + oldMid, caret[0], caret[1])) { markEdited(); return; }
+      } else if (typeof caret === 'number') {
+        if (replaceEditorText(text, p, p + oldMid, caret, caret)) { markEdited(); return; }
+      } else if (replaceEditorText(text, p, p + oldMid)) {
+        markEdited();
+        return;
+      }
+    }
+  }
   el.editor.value = newValue;
   if (Array.isArray(caret)) {
     el.editor.setSelectionRange(caret[0], caret[1]);

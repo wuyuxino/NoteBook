@@ -22,6 +22,21 @@
 .status-right { display: flex; align-items: center; gap: 8px; }
 .status-right .dot { opacity: .5; }
 
+/* 今日写作进度：一小条进度 + 数字，双击可改目标 */
+.today-goal { display: inline-flex; align-items: center; gap: 6px; cursor: default; }
+.today-goal .tg-track {
+  width: 46px; height: 5px; border-radius: 3px;
+  background: var(--border-soft); overflow: hidden; display: inline-block;
+}
+.today-goal .tg-track i {
+  display: block; height: 100%; width: 0;
+  background: var(--accent); border-radius: 3px;
+  transition: width .25s ease;
+}
+.today-goal .tg-text { font-variant-numeric: tabular-nums; }
+.today-goal.done .tg-track i { background: #6bbf8a; }
+.today-goal.done .tg-text { color: #6bbf8a; }
+
 /* ---------- toast ---------- */
 .toast {
   position: fixed;

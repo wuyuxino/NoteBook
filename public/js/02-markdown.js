@@ -280,12 +280,43 @@ function alignAttr(a) {
   return a ? ` style="text-align:${a}"` : '';
 }
 
-function tableHtml(header, aligns, rows) {
+function tableHtml(header, aligns, rows, cols) {
   const th = header.map((c, k) => `<th data-cell-r="0" data-cell-c="${k}"${alignAttr(aligns[k])}>${inlineMd(c)}</th>`).join('');
   const trs = rows.map((r, i) => `<tr>${header
     .map((_, k) => `<td data-cell-r="${i + 1}" data-cell-c="${k}"${alignAttr(aligns[k])}>${inlineMd(r[k] || '')}</td>`)
     .join('')}</tr>`).join('');
-  return `<div class="table-wrap"><table><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table></div>`;
+  // 列宽指令存在时才输出 colgroup + 标记，预览里据此开放拖拽（否则保持原来的自适应宽度）
+  if (!Array.isArray(cols)) {
+    return `<div class="table-wrap" data-nb-tbl="1"><table><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table></div>`;
+  }
+  const colgroup = `<colgroup>${cols.map((w) => (w ? `<col style="width:${w}">` : '<col>')).join('')}</colgroup>`;
+  return `<div class="table-wrap" data-nb-tbl="1" data-nb-cols="1"><table>${colgroup}<thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table></div>`;
+}
+
+/**
+ * 表格下方的列宽指令：`<!-- nb:cols 30%,25%,auto -->`
+ * 放在表格最后一行之后（单独一行），Markdown 原生语法没有列宽位置，用它补上。
+ * 渲染时转成 <colgroup>，预览里拖列边界会回写这一行；导出到别的编辑器只是个注释，不影响阅读。
+ * 百分比优先（跟着预览宽度自适应）；早期写过的纯数字按 px 兼容。
+ */
+const COLS_DIRECTIVE_RE = /^\s*<!--\s*nb:cols\s+(.*?)\s*-->\s*$/i;
+
+function parseColWidths(raw, count) {
+  const parts = String(raw || '').split(',').map((s) => s.trim()).filter((s) => s !== '');
+  if (!parts.length) return null;
+  const out = [];
+  for (let k = 0; k < count; k += 1) {
+    const v = parts[k];
+    if (!v || /^auto$/i.test(v)) { out.push(null); continue; }
+    if (/%$/.test(v)) {
+      const p = parseFloat(v);
+      out.push(Number.isFinite(p) && p >= 2 && p <= 96 ? `${Math.round(p * 10) / 10}%` : null);
+      continue;
+    }
+    const n = parseInt(v, 10);
+    out.push(Number.isFinite(n) && n >= 24 ? `${n}px` : null);
+  }
+  return out;
 }
 
 /* highlight.js 没内置的写法，映射到最接近的语言 */
@@ -748,9 +779,17 @@ function parseBlocks(lines, knownDates) {
         rows.push(splitRow(lines[j].text));
         j += 1;
       }
-      const endNo = lines[j - 1].no;
+      let endNo = lines[j - 1].no;
+      // 紧跟一行 <!-- nb:cols … --> 就吃进来，按它给列宽
+      let cols = null;
+      const dir = lines[j] ? COLS_DIRECTIVE_RE.exec(lines[j].text) : null;
+      if (dir) {
+        cols = parseColWidths(dir[1], header.length);
+        if (cols) endNo = lines[j].no;
+        if (cols) j += 1;
+      }
       i = j;
-      out.push(withRange(tableHtml(header, aligns, rows), cur.no, endNo));
+      out.push(withRange(tableHtml(header, aligns, rows, cols), cur.no, endNo));
       continue;
     }
 

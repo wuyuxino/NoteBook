@@ -308,6 +308,364 @@ el.preview.addEventListener('click', (event) => {
   if (handleBlockEdit(event)) return;
 });
 
+/* ---- 管道表列宽：拖列边界 → 回写成 <!-- nb:cols 30%,25%,auto --> ---- */
+let colResize = null;
+const COL_MIN_W = 48;       // 最小列宽（px），换算成百分比时按表宽折算
+const COLS_DIR_RE = /^\s*<!--\s*nb:cols\s+(.*?)\s*-->\s*$/i;
+
+/** 鼠标落在哪个列边界上：返回边界右侧列的下标（k 表示「第 k-1 列与第 k 列之间」），没命中返回 -1 */
+function colBoundaryAt(wrap, clientX) {
+  const table = wrap.querySelector('table');
+  if (!table) return -1;
+  const row = (table.tHead && table.tHead.rows[0]) || table.rows[0];
+  if (!row || row.cells.length < 2) return -1;
+  const cells = [...row.cells];
+  for (let k = 1; k < cells.length; k += 1) {
+    if (Math.abs(clientX - cells[k].getBoundingClientRect().left) <= 6) return k;
+  }
+  return -1;
+}
+
+/** 每列宽度的百分比（合计 100），量的是当前渲染宽度，取整误差归到最后一列 */
+function colPercents(table, row) {
+  const tableW = table.getBoundingClientRect().width || 1;
+  const pcts = [...row.cells].map((c) => (c.getBoundingClientRect().width / tableW) * 100);
+  const sum = pcts.reduce((a, b) => a + b, 0);
+  if (sum > 0) pcts[pcts.length - 1] += 100 - sum;
+  return pcts;
+}
+
+function beginColResize(wrap, boundary) {
+  const table = wrap.querySelector('table');
+  const row = (table.tHead && table.tHead.rows[0]) || table.rows[0];
+  const n = row.cells.length;
+  let cg = table.querySelector('colgroup');
+  if (!cg) {
+    cg = document.createElement('colgroup');
+    for (let k = 0; k < n; k += 1) cg.appendChild(document.createElement('col'));
+    table.insertBefore(cg, table.firstChild);
+  }
+  if (cg.children.length < n) {
+    for (let k = cg.children.length; k < n; k += 1) cg.appendChild(document.createElement('col'));
+  }
+  const cols = [...cg.children].slice(0, n);
+  const tableW = table.getBoundingClientRect().width || 1;
+  const widths = colPercents(table, row);
+  // 必须在改 data-nb-cols 之前量：一旦切到 table-layout:fixed 而 colgroup 还没写宽，
+  // 浏览器会先把各列重排成等宽，边界位置当场就变了（实测偏 150px 以上）
+  const anchorX = row.cells[boundary].getBoundingClientRect().left;
+  wrap.dataset.nbCols = '1';
+  wrap.classList.add('nb-col-resizing');
+  // 按下瞬间记住边界在屏幕上的真实位置和两列起始百分比：后续只按「位移量」算，
+  // 不累加 DOM 列宽，避免边框误差逐列放大
+  const base = [widths[boundary - 1], widths[boundary]];
+  const apply = () => cols.forEach((c, k) => { c.style.width = `${widths[k].toFixed(2)}%`; });
+  apply();
+  colResize = { wrap, boundary, widths, base, anchorX, tableW, minPct: (COL_MIN_W / tableW) * 100, apply, moved: false };
+}
+
+function moveColResize(clientX) {
+  if (!colResize) return;
+  const { widths, boundary, base, anchorX, tableW, minPct, apply } = colResize;
+  const pair = base[0] + base[1];
+  const deltaPct = ((clientX - anchorX) / tableW) * 100;
+  const lo = Math.max(minPct, pair - 100 + minPct);        // 别把邻列挤成负数
+  const want = Math.max(lo, Math.min(pair - lo, base[0] + deltaPct));
+  if (Math.abs(want - widths[boundary - 1]) < 0.05) return;
+  widths[boundary - 1] = want;
+  widths[boundary] = pair - want;
+  colResize.moved = true;
+  apply();
+}
+
+/** 把列宽写回源文件的 <!-- nb:cols … --> 行（已有就替换，没有就插在表尾下一行） */
+function writeColsDirective(wrap, widths) {
+  const startNo = Number(wrap.dataset.mdStart);
+  const endNo = Number(wrap.dataset.mdEnd);
+  if (!Number.isInteger(startNo) || !Number.isInteger(endNo)) return;
+  const lines = el.editor.value.split('\n');
+  if (endNo < 0 || endNo >= lines.length) return;
+  // 存成百分比（保留一位小数），窗口 / 分屏比例一变，列宽自己跟着缩放
+  const tokens = widths.map((w) => `${Math.round(w * 10) / 10}%`);
+  const directiveText = `<!-- nb:cols ${tokens.join(',')} -->`;
+  const offsetOf = (idx) => {
+    let n = 0;
+    for (let k = 0; k < idx; k += 1) n += lines[k].length + 1;
+    return n;
+  };
+  if (endNo >= startNo && COLS_DIR_RE.test(lines[endNo])) {
+    const from = offsetOf(endNo);
+    replaceEditorText(directiveText, from, from + lines[endNo].length, from + directiveText.length, from + directiveText.length);
+  } else {
+    const from = offsetOf(endNo) + lines[endNo].length;
+    const insert = `\n${directiveText}`;
+    replaceEditorText(insert, from, from, from + insert.length, from + insert.length);
+  }
+  markEdited();
+  // 整篇重建：patchPreview 的签名比较不会重造 table/colgroup，列宽要立刻生效只能重绘
+  renderPreview(true);
+}
+
+function onColResizeMove(event) { moveColResize(event.clientX); }
+
+function onColResizeUp() {
+  window.removeEventListener('pointermove', onColResizeMove);
+  if (!colResize) return;
+  const { wrap, widths, moved } = colResize;
+  colResize = null;
+  wrap.classList.remove('nb-col-resizing');
+  if (!moved) return;
+  suppressPreviewClick = true;
+  setTimeout(() => { suppressPreviewClick = false; }, 200);
+  writeColsDirective(wrap, widths);
+}
+
+/* 抓在捕获阶段：先于「点单元格就地编辑」把拖拽吃掉 */
+el.preview.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return;
+  const wrap = event.target.closest('.table-wrap');
+  if (!wrap) return;
+  const boundary = colBoundaryAt(wrap, event.clientX);
+  if (boundary < 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  beginColResize(wrap, boundary);
+  window.addEventListener('pointermove', onColResizeMove);
+  window.addEventListener('pointerup', onColResizeUp, { once: true });
+}, true);
+
+/* 鼠标靠近列边界时显示 col-resize 光标 */
+el.preview.addEventListener('pointermove', (event) => {
+  if (colResize) return;
+  const wrap = event.target.closest('.table-wrap');
+  const hit = wrap && colBoundaryAt(wrap, event.clientX) >= 0;
+  for (const other of el.preview.querySelectorAll('.table-wrap[style]')) {
+    if (other !== wrap && other.style.cursor) other.style.cursor = '';
+  }
+  if (wrap) wrap.style.cursor = hit ? 'col-resize' : '';
+});
+
+/* ---- 管道表增删行列：悬停出工具条，操作直接改写源码 ---- */
+const TBL_ALIGN_RE = /^[\s|:-]+$/;
+
+/** 取表格块在源码里占的行（含末尾的列宽指令行） */
+function tableBlockLines(wrap) {
+  const startNo = Number(wrap.dataset.mdStart);
+  const endNo = Number(wrap.dataset.mdEnd);
+  if (!Number.isInteger(startNo) || !Number.isInteger(endNo) || endNo < startNo) return null;
+  const lines = el.editor.value.split('\n');
+  if (endNo >= lines.length) return null;
+  const block = lines.slice(startNo, endNo + 1);
+  let dirIdx = -1;
+  if (block.length && COLS_DIR_RE.test(block[block.length - 1])) dirIdx = block.length - 1;
+  return { block, dirIdx, tableLines: dirIdx >= 0 ? block.slice(0, dirIdx) : block, dirLine: dirIdx >= 0 ? block[dirIdx] : '' };
+}
+
+/** `| a | b |` → ['a','b']；不认的行返回 null。转义的 \| 不切 */
+function splitRowCells(line) {
+  const s = String(line).trim();
+  if (!s.startsWith('|')) return null;
+  const inner = s.replace(/^\|/, '').replace(/\|\s*$/, '');
+  return inner.split(/(?<!\\)\|/).map((c) => c.trim());
+}
+
+function joinRowCells(cells) {
+  return `| ${cells.join(' | ')} |`;
+}
+
+/** 百分比四舍五入后可能凑成 100.1 / 99.9，多退少补到最后一项，省得整表挤一下 */
+function normalizeColTokens(tokens) {
+  const idx = tokens.map((t, i) => (/%$/.test(t) ? i : -1)).filter((i) => i >= 0);
+  if (!idx.length) return tokens;
+  const sum = idx.reduce((a, i) => a + parseFloat(tokens[i]), 0);
+  if (Math.abs(sum - 100) < 0.05) return tokens;
+  const last = idx[idx.length - 1];
+  const out = tokens.slice();
+  out[last] = `${Math.max(2, Math.round((parseFloat(tokens[last]) + (100 - sum)) * 10) / 10)}%`;
+  return out;
+}
+
+/** 列宽指令重排：加/删列后按剩余列重新分配百分比，保证加起来还是 100 */
+function rebalanceDirective(dirLine, action, colIndex) {
+  const m = dirLine.match(COLS_DIR_RE);
+  if (!m) return '';
+  let tokens = m[1].split(',').map((s) => s.trim()).filter(Boolean);
+  const nums = tokens.map((t) => (/%$/.test(t) ? parseFloat(t) : null));
+  if (action === 'add-col') {
+    // 新列拿一份平均宽度，其余列按比例缩，总和仍是 100
+    const share = 100 / (tokens.length + 1);
+    const oldSum = nums.reduce((a, b) => a + (b || 0), 0) || 100;
+    const scaled = tokens.map((t, k) => (nums[k] == null
+      ? 'auto'
+      : `${Math.round((nums[k] * (100 - share)) / oldSum * 10) / 10}%`));
+    scaled.push(`${Math.round(share * 10) / 10}%`);
+    tokens = scaled;
+  } else if (action === 'del-col' && colIndex >= 0 && colIndex < tokens.length) {
+    tokens.splice(colIndex, 1);
+    const sum = tokens.reduce((a, t) => a + (/%$/.test(t) ? parseFloat(t) : 0), 0);
+    if (sum > 0) {
+      tokens = tokens.map((t) => (/%$/.test(t) ? `${Math.round((parseFloat(t) * 100) / sum * 10) / 10}%` : 'auto'));
+    }
+  }
+  if (!tokens.length) return '';
+  tokens = normalizeColTokens(tokens);
+  return `<!-- nb:cols ${tokens.join(',')} -->`;
+}
+
+/** 把整块表格（含指令行）一次性替换掉：一次撤销就能退回 */
+function writeTableBlock(wrap, newLines) {
+  const startNo = Number(wrap.dataset.mdStart);
+  const endNo = Number(wrap.dataset.mdEnd);
+  const lines = el.editor.value.split('\n');
+  if (!Number.isInteger(startNo) || !Number.isInteger(endNo) || endNo >= lines.length || endNo < startNo) return;
+  const offsetOf = (idx) => {
+    let n = 0;
+    for (let k = 0; k < idx; k += 1) n += lines[k].length + 1;
+    return n;
+  };
+  const from = offsetOf(startNo);
+  const to = offsetOf(endNo) + lines[endNo].length;
+  const text = newLines.join('\n');
+  replaceEditorText(text, from, to, from + text.length, from + text.length);
+  markEdited();
+  renderPreview(true);
+}
+
+function tableAddRow(wrap) {
+  const info = tableBlockLines(wrap);
+  if (!info) return;
+  const header = splitRowCells(info.tableLines[0] || '');
+  if (!header) return;
+  const out = info.tableLines.slice();
+  out.push(`|${'  |'.repeat(header.length)}`);
+  if (info.dirIdx >= 0) out.push(info.dirLine);
+  writeTableBlock(wrap, out);
+}
+
+function tableAddCol(wrap) {
+  const info = tableBlockLines(wrap);
+  if (!info) return;
+  const headCells = splitRowCells(info.tableLines[0] || '');
+  if (!headCells) return;
+  const out = info.tableLines.map((line, i) => {
+    const cells = splitRowCells(line);
+    if (!cells || !cells.length) return line;
+    // 第 2 行是对齐行，新列补 ---，跟现有列同一个套路
+    cells.push(i === 1 && TBL_ALIGN_RE.test(line) ? '---' : '');
+    return joinRowCells(cells);
+  });
+  const dir = info.dirIdx >= 0 ? rebalanceDirective(info.dirLine, 'add-col') : '';
+  if (dir) out.push(dir);
+  writeTableBlock(wrap, out);
+}
+
+/** rowIdx：渲染出来的表体行序号（0 起，不含表头） */
+function tableDelRow(wrap, rowIdx) {
+  const info = tableBlockLines(wrap);
+  if (!info) return;
+  const out = info.tableLines.slice();
+  const lineNo = 2 + rowIdx;               // 0 表头、1 对齐行、2 起是表体
+  if (lineNo < 2 || lineNo >= out.length) return;
+  out.splice(lineNo, 1);
+  if (info.dirIdx >= 0) out.push(info.dirLine);
+  writeTableBlock(wrap, out);
+}
+
+function tableDelCol(wrap, colIdx) {
+  const info = tableBlockLines(wrap);
+  if (!info) return;
+  const headCells = splitRowCells(info.tableLines[0] || '');
+  if (!headCells || headCells.length <= 1) return;   // 只剩一列就别删了
+  const out = info.tableLines.map((line) => {
+    const cells = splitRowCells(line);
+    if (!cells || colIdx >= cells.length) return line;
+    cells.splice(colIdx, 1);
+    return joinRowCells(cells);
+  });
+  const dir = info.dirIdx >= 0 ? rebalanceDirective(info.dirLine, 'del-col', colIdx) : '';
+  if (dir) out.push(dir);
+  writeTableBlock(wrap, out);
+}
+
+/** 给每张管道表挂上「＋行 / ＋列」工具条和跟随鼠标的「×」 */
+function decorateTables() {
+  el.preview.querySelectorAll('.table-wrap[data-nb-tbl]').forEach((wrap) => {
+    if (wrap.dataset.nbTools === '1') return;
+    wrap.dataset.nbTools = '1';
+    const bar = document.createElement('div');
+    bar.className = 'tbl-tools';
+    bar.innerHTML = '<button type="button" data-tbl="add-row">＋ 行</button>'
+      + '<button type="button" data-tbl="add-col">＋ 列</button>';
+    wrap.appendChild(bar);
+    const delRow = document.createElement('button');
+    delRow.type = 'button';
+    delRow.className = 'tbl-del';
+    delRow.dataset.tbl = 'del-row';
+    delRow.title = '删除本行';
+    delRow.textContent = '×';
+    const delCol = document.createElement('button');
+    delCol.type = 'button';
+    delCol.className = 'tbl-del';
+    delCol.dataset.tbl = 'del-col';
+    delCol.title = '删除本列';
+    delCol.textContent = '×';
+    wrap.append(delRow, delCol);
+
+    const hide = () => { delRow.classList.remove('show'); delCol.classList.remove('show'); };
+
+    wrap.addEventListener('pointermove', (event) => {
+      if (colResize) return;
+      if (event.target.closest('.tbl-tools') || event.target.closest('.tbl-del')) return;
+      const cell = event.target.closest('td, th');
+      if (!cell) { hide(); return; }
+      const wr = wrap.getBoundingClientRect();
+      const table = wrap.querySelector('table');
+      const headRow = table.tHead && table.tHead.rows[0];
+      const rowIdx = cell.parentElement.parentElement.tagName === 'TBODY'
+        ? [...cell.parentElement.parentElement.rows].indexOf(cell.parentElement) : -1;
+      // 体行的 × 贴在行右端内侧
+      if (rowIdx >= 0) {
+        const tr = cell.parentElement.getBoundingClientRect();
+        delRow.style.left = `${wr.width - 24 + wrap.scrollLeft}px`;
+        delRow.style.top = `${tr.top - wr.top + 3}px`;
+        delRow.dataset.row = String(rowIdx);
+        delRow.classList.add('show');
+      } else {
+        delRow.classList.remove('show');
+      }
+      // 列表头的 × 贴在列右端内侧（表头行），管整列
+      if (headRow) {
+        const th = headRow.cells[cell.cellIndex];
+        if (th && headRow.cells.length > 1) {
+          const r = th.getBoundingClientRect();
+          delCol.style.left = `${r.right - wr.left - 22 + wrap.scrollLeft}px`;
+          delCol.style.top = `${r.top - wr.top + 2}px`;
+          delCol.dataset.col = String(cell.cellIndex);
+          delCol.classList.add('show');
+        }
+      }
+    });
+    wrap.addEventListener('pointerleave', hide);
+
+    wrap.addEventListener('pointerdown', (event) => {
+      if (!event.target.closest('[data-tbl]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+    wrap.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-tbl]');
+      if (!btn) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const act = btn.dataset.tbl;
+      if (act === 'add-row') tableAddRow(wrap);
+      else if (act === 'add-col') tableAddCol(wrap);
+      else if (act === 'del-row') tableDelRow(wrap, Number(btn.dataset.row));
+      else if (act === 'del-col') tableDelCol(wrap, Number(btn.dataset.col));
+    });
+  });
+}
+
 /* ---- 预览里就地编辑（点哪块改哪块） ---- */
 let blockEditState = null;
 let cellEditState = null;
@@ -840,11 +1198,36 @@ function htmlToMarkdown(html) {
   };
   const kids = (node) => Array.from(node.childNodes).forEach(walk);
 
+  // 保留到 html-table 块里的属性白名单：Office / 语雀会把几百个字符的
+  // style、class、height 一起塞进来，源码块里没必要留，这里顺手抖干净
+  const TABLE_ATTR_KEEP = {
+    table: ['border', 'width'],
+    thead: [], tbody: [], tfoot: [], tr: [], caption: [],
+    colgroup: [], col: ['width', 'span'],
+    th: ['colspan', 'rowspan', 'align', 'valign', 'width'],
+    td: ['colspan', 'rowspan', 'align', 'valign', 'width']
+  };
+  const tidyTableHtml = (node) => {
+    const clone = node.cloneNode(true);
+    [clone, ...clone.querySelectorAll('*')].forEach((elm) => {
+      const tag = elm.tagName.toLowerCase();
+      if (!(tag in TABLE_ATTR_KEEP)) return;          // 不认识的标签交给预览侧白名单处理
+      const keep = TABLE_ATTR_KEEP[tag];
+      Array.from(elm.attributes).forEach((at) => {
+        const name = at.name.toLowerCase();
+        if (keep.indexOf(name) < 0) { elm.removeAttribute(at.name); return; }
+        if ((name === 'colspan' || name === 'rowspan') && at.value === '1') elm.removeAttribute(at.name);
+      });
+      if (tag === 'col' && !elm.hasAttribute('width') && !elm.hasAttribute('span')) elm.remove();
+    });
+    return clone.outerHTML.trim();
+  };
+
   const tableToMd = (node) => {
     // 含合并单元格（rowspan / colspan）：Markdown 管道表表达不了，保留原始 HTML，
     // 用专用围栏交给预览侧白名单清洗后直接渲染；渲染前不做转义
     if (node.querySelector('[rowspan],[colspan]')) {
-      return '```html-table\n' + node.outerHTML.trim() + '\n```';
+      return '```html-table\n' + tidyTableHtml(node) + '\n```';
     }
     const rows = Array.from(node.querySelectorAll('tr')).map((tr) => Array.from(tr.querySelectorAll('th,td'))
       .map((td) => td.textContent.replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|')));

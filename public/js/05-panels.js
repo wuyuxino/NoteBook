@@ -611,11 +611,12 @@ async function linkMention(item, targetBase) {
   let idx = item.index;
   if (raw.slice(idx, idx + targetBase.length) !== targetBase) idx = raw.indexOf(targetBase);
   if (idx < 0) { toast('没找到这个词，可能刚被改过', true); return; }
-  // item.index 是「行内偏移」，setRangeText 要的是全文偏移，得加上前面所有行
+  // item.index 是「行内偏移」，替换要的是全文偏移，得加上前面所有行
   const lineStart = item.line === 0 ? 0 : lines.slice(0, item.line).join('\n').length + 1;
   const start = lineStart + idx;
-  el.editor.focus();
-  el.editor.setRangeText(`[[${targetBase}]]`, start, start + targetBase.length, 'end');
+  const linked = `[[${targetBase}]]`;
+  // 走 replaceEditorText：execCommand 路径能进原生 undo 栈，Ctrl+Z 撤得掉
+  replaceEditorText(linked, start, start + targetBase.length, start + linked.length, start + linked.length);
   markEdited();
   closeDrawer();
   setStatus(`已链到《${targetBase}》`, 'ok');

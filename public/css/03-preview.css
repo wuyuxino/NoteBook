@@ -277,7 +277,48 @@
 .mermaid-src[hidden] { display: none; }
 
 /* ---------- 表格 ---------- */
-.table-wrap { margin: 1em 0; overflow-x: auto; }
+.table-wrap { margin: 1em 0; overflow-x: auto; position: relative; }
+
+/* 管道表的增删行列：悬停出「＋行 / ＋列」，行右端和列头右端出「×」 */
+.tbl-tools { display: none; gap: 6px; margin: 6px 0 2px; }
+.table-wrap:hover > .tbl-tools { display: flex; }
+.tbl-tools button {
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 1px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-input);
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.tbl-tools button:hover { border-color: var(--accent); color: var(--accent); }
+.tbl-del {
+  position: absolute;
+  display: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-input);
+  color: var(--text-faint);
+  cursor: pointer;
+  z-index: 3;
+}
+.tbl-del.show { display: block; }
+.tbl-del:hover { border-color: #e5484d; color: #e5484d; }
+
+/* 带列宽指令（<!-- nb:cols … -->）的表：按 colgroup 固定列宽，允许拖列边界 */
+.table-wrap[data-nb-cols] table { table-layout: fixed; }
+.table-wrap[data-nb-cols] th,
+.table-wrap[data-nb-cols] td { overflow-wrap: anywhere; word-break: break-word; }
+.table-wrap[data-nb-cols] thead th { white-space: normal; }
+.table-wrap.nb-col-resizing { cursor: col-resize; user-select: none; }
 
 .markdown-body table {
   border-collapse: collapse;

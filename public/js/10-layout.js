@@ -392,6 +392,7 @@ async function init() {
   applyTheme(localStorage.getItem(LS.theme) || 'dark');
   applyMode(localStorage.getItem(LS.mode) || 'split');
   bindSplitScrollSync();
+  bindTodayGoal();
   syncInsertScrollHint();
 
   await refreshNotes();
