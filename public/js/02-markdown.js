@@ -405,6 +405,32 @@ function sanitizeTableHtml(html) {
   return table.outerHTML;
 }
 
+/** ```html 块的主题变量桥：从网上抄来的交互片段基本都写 shadcn/Tailwind 的变量名
+ *  （--muted / --muted-foreground / --foreground / --border-radius-md / --status-success…），
+ *  NoteBook 里没有这几号，var() 一取空，字色边框全退回默认，看着像"样式没生效"。
+ *  这里按当前主题把 NoteBook 的 token 映射过去，片段贴进来就长得对。 */
+function htmlThemeVars() {
+  const cs = getComputedStyle(document.documentElement);
+  const v = (name, fallback) => (cs.getPropertyValue(name) || fallback).trim() || fallback;
+  const text = v('--text', '#222222');
+  const dim = v('--text-dim', '#666666');
+  const muted = v('--bg-hover', '#f0f0f4');
+  const border = v('--border', '#e2e2e7');
+  const accent = v('--accent', '#6d5ce7');
+  const ok = v('--tc-green', '#2e9e5b');
+  const danger = v('--danger', '#f0645c');
+  return ':root{'
+    + '--font-sans:ui-sans-serif,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;'
+    + `--foreground:${text};--background:${v('--bg', '#ffffff')};`
+    + `--muted:${muted};--muted-foreground:${dim};--text-dim:${dim};`
+    + `--border:${border};--border-soft:${v('--border-soft', border)};`
+    + `--accent:${accent};--primary:${accent};`
+    + '--border-radius-md:8px;--border-radius-lg:12px;--radius-md:8px;--radius-lg:12px;'
+    + `--status-success:${ok};--status-danger:${danger};`
+    + '}'
+    + `body{color:${text};font-family:var(--font-sans);}`;
+}
+
 function codeBlockHtml(lang, code) {
   const lower = String(lang || '').toLowerCase();
   if (lower === 'mermaid') {
@@ -415,12 +441,21 @@ function codeBlockHtml(lang, code) {
       + `<div class="mermaid">${escapeHtml(code)}</div></div>`;
   }
   if (lower === 'html' || lower === 'htm') {
-    // 片段补一层基础外壳；本身已是完整 <html> 文档就原样用
+    // 片段补一层基础外壳；本身已是完整 <html> 文档就原样用（只补主题变量桥）
     const framed = /<html[\s>]/i.test(code);
-    const srcdoc = framed ? code
-      : '<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;box-sizing:border-box;overflow:hidden;font-family:Roboto,"PingFang SC","Segoe UI",Arial,sans-serif;}body{padding:12px;}</style></head><body>' + code + '</body></html>';
+    const bridge = htmlThemeVars();
+    const base = 'html,body{margin:0;padding:0;box-sizing:border-box;overflow:hidden;font-family:Roboto,"PingFang SC","Segoe UI",Arial,sans-serif;}body{padding:12px;}';
+    let srcdoc;
+    if (framed) {
+      // 完整文档：能塞进 <head> 就塞，塞不进去也不硬来
+      const injected = code.replace(/<head([^>]*)>/i, (m) => `${m}<style>${bridge}</style>`);
+      srcdoc = injected;
+    } else {
+      srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>${base}${bridge}</style></head><body>${code}</body></html>`;
+    }
     return `<div class="code-block html-block">`
       + `<div class="code-head"><span class="code-lang">html</span>`
+      + `<button type="button" class="html-run" title="在这个块里执行脚本（跑在无同源沙箱里，拿不到笔记数据）">运行</button>`
       + `<button type="button" class="html-toggle">源码</button>`
       + `<button type="button" class="copy-btn">复制</button></div>`
       + `<div class="html-view">`

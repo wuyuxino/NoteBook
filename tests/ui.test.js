@@ -38,6 +38,30 @@ const BROWSER_CANDIDATES = [
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// taskkill 在部分受限环境里不在 PATH 上（直接从 GUI / 精简 PATH 启动 node 时），
+// 必须走绝对路径；spawn 的 ENOENT 是异步 'error' 事件，try/catch 抓不到，会把整组用例挂红。
+const TASKKILL = (() => {
+  if (process.platform !== 'win32') return null;
+  const sysRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  const cands = [path.join(sysRoot, 'System32', 'taskkill.exe'), 'taskkill'];
+  for (const c of cands) {
+    try { if (c === 'taskkill' || fs.existsSync(c)) return c; } catch { /* ignore */ }
+  }
+  return 'taskkill';
+})();
+
+function killTree(proc) {
+  if (!proc || !proc.pid) return;
+  try {
+    if (TASKKILL) {
+      const child = spawn(TASKKILL, ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore' });
+      child.on('error', () => { try { proc.kill(); } catch { /* 已退出 */ } });
+    } else {
+      proc.kill();
+    }
+  } catch { /* 已经退出 */ }
+}
+
 function findBrowser() {
   return BROWSER_CANDIDATES.find((p) => {
     try { return fs.existsSync(p); } catch { return false; }
@@ -225,9 +249,12 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
     await evalJson(client, `(async () => {
       applyMode('edit');
       applyTheme('light');
-      if (!state.currentId) await openNote(state.notes[0].id);
+      // 必须钉住「冒烟笔记」：state.notes 是按 mtime 排的，第二篇常常排在前面，
+      // 打开错的那篇后面找 '前面这句话' / 'const a = 1;' 全都找不到（曾经偶发红）。
+      const target = state.notes.find((n) => /冒烟笔记/.test(n.id)) || state.notes[0];
+      await openNote(target.id);
       await new Promise((r) => setTimeout(r, 400));
-      return true;
+      return el.editor.value.indexOf('前面这句话') >= 0;
     })()`);
 
     await t.test('编辑区正文列 812px 且居中', async () => {
@@ -254,15 +281,24 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
     await t.test('选中文字后工具条不压住选区（单栏 / 分屏两种）', async () => {
       const runs = await evalJson(client, `(async () => {
         const out = [];
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        // 首屏可能还在加载上一轮记住的笔记，正文没就位时 indexOf 会是 -1，
+        // 选区被 setSelectionRange(-1, …) 折叠掉，工具条自然不出现 —— 先等文本到位。
+        for (let i = 0; i < 20 && el.editor.value.indexOf('前面这句话') < 0; i++) {
+          const target = state.notes.find((n) => /冒烟笔记/.test(n.id));
+          if (target && state.currentId !== target.id) await openNote(target.id);
+          await wait(100);
+        }
         for (const mode of ['edit', 'split']) {
           applyMode(mode);
-          await new Promise((res) => setTimeout(res, 350));
+          await wait(350);
           const ed = el.editor;
           ed.focus();
           const at = ed.value.indexOf('前面这句话');
           ed.setSelectionRange(at, at + 18);
           updateFmtBar();
-          await new Promise((res) => setTimeout(res, 120));
+          for (let i = 0; i < 20 && fmtBar.hidden; i++) { await wait(50); updateFmtBar(); }
+          await wait(120);
           const ptS = caretPagePoint(at);
           const ptE = caretPagePoint(at + 18);
           const selTop = ptS.top - ptE.lineH;
@@ -396,7 +432,7 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
     // Windows 上 kill 父进程不会带走子进程（renderer / gpu），要整棵树一起杀
     if (process.platform === 'win32') {
       for (const proc of [chrome, server]) {
-        try { spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* 已经退出 */ }
+        killTree(proc);
       }
     } else {
       try { chrome.kill(); } catch { /* 已退出 */ }

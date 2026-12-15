@@ -223,6 +223,49 @@ function openEventForm(opts) {
   };
 }
 
+/* ---- ```html 块：点「运行」才放行脚本 ----
+ * 默认 sandbox 只有 allow-same-origin（能读 contentDocument 量高度，但脚本不执行）。
+ * 跑脚本时换成只有 allow-scripts 的沙箱：opaque origin，脚本照跑，但 parent / localStorage
+ * 一律摸不到，笔记数据不会被一段抄来的片段读走。
+ * 状态记在 WeakSet 里，不写 DOM 属性——写属性会让 nodeSig 对不上、整段预览重建。 */
+const htmlRunning = new WeakSet();
+
+function toggleHtmlRun(target) {
+  const btn = target.closest('.html-run');
+  if (!btn) return false;
+  const block = btn.closest('.html-block');
+  const old = block && block.querySelector('.html-frame');
+  if (!old) return false;
+
+  const src = old.getAttribute('srcdoc') || '';
+  const wasRunning = htmlRunning.has(block);
+  const height = Math.max(140, Math.round(old.getBoundingClientRect().height) || 320);
+
+  const frame = document.createElement('iframe');
+  frame.className = 'html-frame';
+  frame.title = wasRunning ? 'HTML 预览' : 'HTML 预览（脚本已运行）';
+  frame.setAttribute('sandbox', wasRunning ? 'allow-same-origin' : 'allow-scripts');
+  frame.setAttribute('srcdoc', src);
+  frame.style.height = `${height}px`;
+  frame.hidden = old.hidden;
+  old.replaceWith(frame);
+
+  if (wasRunning) {
+    htmlRunning.delete(block);
+    btn.textContent = '运行';
+    btn.classList.remove('on');
+    toast('已停止运行，脚本不再执行');
+    // 回到可量高度的沙箱，重新按内容自适应
+    setTimeout(() => { if (frame.isConnected) fitHtmlFrame(frame); }, 60);
+  } else {
+    htmlRunning.add(block);
+    btn.textContent = '停止';
+    btn.classList.add('on');
+    toast('脚本已在这个沙箱里运行（拿不到笔记数据）');
+  }
+  return true;
+}
+
 el.preview.addEventListener('click', (event) => {
   /* pointerdown 里已经处理过切换，这次 click 不用再管 */
   if (suppressPreviewClick) { suppressPreviewClick = false; return; }
@@ -283,6 +326,8 @@ el.preview.addEventListener('click', (event) => {
     if (!showingSrc && frame) fitHtmlFrame(frame);
     return;
   }
+
+  if (toggleHtmlRun(event.target)) return;
 
   const copyBtn = event.target.closest('.copy-btn');
   if (copyBtn) {
