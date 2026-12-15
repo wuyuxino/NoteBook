@@ -79,7 +79,7 @@ function insertSnippet(snippet) {
   const end = el.editor.selectionEnd;
   const prefix = start > 0 && value[start - 1] !== '\n' ? '\n' : '';
   const next = value.slice(0, start) + prefix + snippet + value.slice(end);
-  applyText(next, start + prefix.length + snippet.length);
+  applyText(next, start + prefix.length + snippet.length, { force: true });
   el.editor.focus();
 }
 
@@ -195,7 +195,7 @@ async function insertAsset(file) {
   const value = el.editor.value;
   const start = el.editor.selectionStart;
   const prefix = start > 0 && value[start - 1] !== '\n' ? '\n\n' : '';
-  applyText(value.slice(0, start) + prefix + markdown + '\n' + value.slice(start), start + prefix.length + markdown.length + 1);
+  applyText(value.slice(0, start) + prefix + markdown + '\n' + value.slice(start), start + prefix.length + markdown.length + 1, { force: true });
   el.editor.focus();
 }
 

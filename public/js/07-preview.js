@@ -1337,7 +1337,7 @@ function cleanHtmlInNote() {
   if (after === before) { toast('正文里没有需要清理的 HTML 标签'); return; }
   const tagCount = (before.match(/<[^>]*>/g) || []).length;
   if (!confirm(`将剥掉正文里的 ${tagCount} 个 HTML 标签，还原成纯文本。\n\n继续？`)) return;
-  applyText(after);
+  applyText(after, undefined, { force: true });
   flushSave();
   toast(`已清理 ${tagCount} 个标签`);
 }

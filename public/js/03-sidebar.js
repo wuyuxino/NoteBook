@@ -1061,16 +1061,19 @@ function markEdited() {
   scheduleSave();
 }
 
-/** 程序化改写正文并保持光标位置 */
-function applyText(newValue, caret) {
+/** 程序化改写正文并保持光标位置
+ *  opts.force = true：这次的改动一定要进撤销栈（点按钮插入内容块 / 表情 / 计算器结果等，
+ *  此时焦点在按钮上，不强制的话会退化成整段赋值，Ctrl+Z 就撤不掉） */
+function applyText(newValue, caret, opts) {
   const ed = el.editor;
   const oldValue = ed.value;
   // 尽量走「最小差异 + execCommand('insertText')」：整段赋值 el.editor.value 会清空浏览器原生撤销栈，
   // 结果就是刚敲完一句话按回车（列表续行、加粗、粘贴转表等）之后，Ctrl+Z 一点反应都没有。
   // 焦点在编辑区、预览区（点表格格内编辑 / 点预览里的块）或空焦点时都可以这样写；
-  // 焦点在命令面板等输入框里时仍走整段赋值，免得抢焦点。
+  // 焦点在命令面板等输入框里时默认仍走整段赋值，免得抢焦点。
+  const force = !!(opts && opts.force);
   const ae = document.activeElement;
-  const focusOk = ae === ed || !ae || ae === document.body || (el.preview && el.preview.contains(ae));
+  const focusOk = force || ae === ed || !ae || ae === document.body || (el.preview && el.preview.contains(ae));
   if (newValue !== oldValue && focusOk && typeof replaceEditorText === 'function') {
     const max = Math.min(oldValue.length, newValue.length);
     let p = 0;

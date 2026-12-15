@@ -288,7 +288,7 @@ function replaceNextOne() {
   if (pos < 0) { toast('没有找到了', true); updateReplaceCount(); return; }
   const withText = el.replaceWith.value;
   const next = value.slice(0, pos) + withText + value.slice(pos + find.length);
-  applyText(next, pos + withText.length);
+  applyText(next, pos + withText.length, { force: true });
   updateReplaceCount();
 }
 
@@ -298,7 +298,7 @@ function replaceAllOccurrences() {
   const n = countOccurrences(el.editor.value, find);
   if (!n) { toast('没有找到了', true); return; }
   const next = el.editor.value.split(find).join(el.replaceWith.value);
-  applyText(next);
+  applyText(next, undefined, { force: true });
   toast(`已替换 ${n} 处`);
   updateReplaceCount();
 }
@@ -576,7 +576,7 @@ async function toggleTodoItem(item, btn) {
       const lines = el.editor.value.split('\n');
       if (lines[item.line] && /\[([ xX])\]/.test(lines[item.line])) {
         lines[item.line] = lines[item.line].replace(/\[([ xX])\]/, res.done ? '[x]' : '[ ]');
-        applyText(lines.join('\n'));
+        applyText(lines.join('\n'), undefined, { force: true });
       }
       try {
         const stat = await api(`/api/note/stat?id=${encodeURIComponent(item.id)}`);
@@ -1447,7 +1447,7 @@ init();
       const prefix = start > 0 && value[start - 1] !== '\n' ? '\n\n' : '';
       const markdown = `![涂鸦 ${stamp()}](${data.path})`;
       applyText(value.slice(0, start) + prefix + markdown + '\n' + value.slice(start),
-        start + prefix.length + markdown.length + 1);
+        start + prefix.length + markdown.length + 1, { force: true });
       el.editor.focus();
       toast('已插入到当前笔记光标处');
       closeSketch();

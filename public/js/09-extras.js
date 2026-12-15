@@ -179,7 +179,7 @@
     if (!state.currentId) { toast('先打开一篇笔记再插入', true); return; }
     const value = el.editor.value;
     const pos = el.editor.selectionStart == null ? value.length : el.editor.selectionStart;
-    applyText(value.slice(0, pos) + text + value.slice(pos), pos + text.length);
+    applyText(value.slice(0, pos) + text + value.slice(pos), pos + text.length, { force: true });
     el.editor.focus();
     toast(`已插入 ${text}`);
   });

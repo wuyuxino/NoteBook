@@ -115,7 +115,7 @@ el.missPicker.addEventListener('change', async () => {
     toast('文件已传进 assets，但正文里没找到这条引用（可能刚改过），请手动替换', true);
     return;
   }
-  applyText(text, el.editor.selectionStart || 0);
+  applyText(text, el.editor.selectionStart || 0, { force: true });
   toast(`已重新指定为 ${data.path}，替换了 ${count} 处引用`);
 });
 
@@ -529,6 +529,12 @@ el.editor.addEventListener('keydown', (event) => {
     if (key === 'b') { event.preventDefault(); wrapSelection('**', '**', '加粗文字'); return; }
     if (key === 'i') { event.preventDefault(); wrapSelection('*', '*', '斜体文字'); return; }
     if (key === 'k') { event.preventDefault(); insertLink(); return; }
+    // 无选区时 Ctrl+X 剪切整行、Ctrl+C 复制整行（有选区仍走浏览器默认）
+    if ((key === 'x' || key === 'c') && !event.shiftKey && el.editor.selectionStart === el.editor.selectionEnd) {
+      const done = key === 'x' ? cutCurrentLine() : copyCurrentLine();
+      if (done) event.preventDefault();
+      return;
+    }
     if (event.code === 'Digit5' && event.shiftKey) { event.preventDefault(); wrapSelection('`', '`', '代码'); return; }
     // Ctrl+1~6 设标题、Ctrl+0 回正文（Shift / Alt 组合不抢）
     if (!event.shiftKey && !event.altKey && /^[0-6]$/.test(event.key)) {
@@ -599,6 +605,51 @@ function replaceEditorText(text, start, end, selStart, selEnd) {
 function tabUnitWidth(pos) {
   const before = el.editor.value.slice(0, pos);
   return ((before.match(/^\s*```/gm) || []).length % 2) === 1 ? 4 : 2;
+}
+
+/** 没有选区时 Ctrl+X：剪切光标所在整行（含行尾换行），走可撤销写入 */
+function cutCurrentLine() {
+  const ed = el.editor;
+  const value = ed.value;
+  const s = ed.selectionStart;
+  const e = ed.selectionEnd;
+  if (s !== e) return false;                       // 有选区就交给浏览器默认剪切
+  const { start, end } = lineBoundsAt(s);
+  let cutFrom = start;
+  let cutTo = end;
+  const hasBreak = end < value.length;
+  if (hasBreak) cutTo = end + 1;                   // 连同行尾换行一起切
+  else if (start > 0) cutFrom = start - 1;         // 最后一行没有换行：吃掉前一行的换行
+
+  const lineText = value.slice(start, end);
+  const clip = hasBreak ? `${lineText}\n` : lineText;
+  const caret = Math.max(0, Math.min(cutFrom, value.length - (cutTo - cutFrom)));
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(clip).catch(() => {
+      toast('写剪贴板失败，这一行已被删掉（Ctrl+Z 可撤销）', true);
+    });
+  } else {
+    toast('这个环境不支持写剪贴板，这一行已被删掉（Ctrl+Z 可撤销）', true);
+  }
+  replaceEditorText('', cutFrom, cutTo, caret, caret);
+  markEdited();
+  return true;
+}
+
+/** 没有选区时 Ctrl+C：把光标所在整行（含换行）复制走，不动正文 */
+function copyCurrentLine() {
+  const ed = el.editor;
+  const s = ed.selectionStart;
+  if (s !== ed.selectionEnd) return false;
+  const { start, end } = lineBoundsAt(s);
+  const hasBreak = end < ed.value.length;
+  const clip = ed.value.slice(start, end) + (hasBreak ? '\n' : '');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(clip).catch(() => toast('写剪贴板失败', true));
+    return true;
+  }
+  toast('这个环境不支持写剪贴板', true);
+  return false;
 }
 
 function indentSelection(outdent) {
@@ -807,7 +858,7 @@ function insertTextAtCursor(text) {
   let prefix = '';
   if (start > 0 && value[start - 1] !== '\n') prefix = '\n\n';
   const next = value.slice(0, start) + prefix + text + value.slice(end);
-  applyText(next, start + prefix.length + text.length);
+  applyText(next, start + prefix.length + text.length, { force: true });
   el.editor.focus();
 }
 
@@ -818,7 +869,7 @@ function insertInline(text) {
   const start = el.editor.selectionStart;
   const end = el.editor.selectionEnd;
   const next = value.slice(0, start) + text + value.slice(end);
-  applyText(next, start + text.length);
+  applyText(next, start + text.length, { force: true });
   el.editor.focus();
 }
 
