@@ -469,6 +469,19 @@
   color: var(--text-dim);
 }
 .search-head-key { color: var(--text-faint); }
+.search-head-act {
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  cursor: pointer;
+}
+.search-head-act:hover { color: var(--text); text-decoration: underline; }
+.search-row-hint { color: var(--text-faint); font-size: 10.5px; }
+/* 「最近搜索」那一行要一直横排：窄面板下 .search-head 会变成竖排，标题和「清空」会被挤成两行。
+   这里用两个类叠起来压过文件末尾媒体查询里的 .search-head { flex-direction: column }。 */
+.search-head.search-head-hist { flex-direction: row; align-items: center; justify-content: space-between; }
 
 .search-row {
   display: block;

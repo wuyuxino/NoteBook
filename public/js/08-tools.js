@@ -522,6 +522,7 @@ function tableAppendRowAligned() {
 }
 
 el.editor.addEventListener('keydown', (event) => {
+  if (slashKey(event)) return;      // 斜杠菜单优先吃掉方向键 / 回车 / Esc
   const ctrl = event.ctrlKey || event.metaKey;
 
   if (ctrl && !event.altKey) {
@@ -536,6 +537,8 @@ el.editor.addEventListener('keydown', (event) => {
       return;
     }
     if (event.code === 'Digit5' && event.shiftKey) { event.preventDefault(); wrapSelection('`', '`', '代码'); return; }
+    // Ctrl+; 插当天日期（2026-12-15），Ctrl+Shift+; 插当前时间（14:32）
+    if (event.code === 'Semicolon') { event.preventDefault(); insertDateTime(event.shiftKey); return; }
     // Ctrl+1~6 设标题、Ctrl+0 回正文（Shift / Alt 组合不抢）
     if (!event.shiftKey && !event.altKey && /^[0-6]$/.test(event.key)) {
       event.preventDefault();
@@ -600,6 +603,26 @@ function replaceEditorText(text, start, end, selStart, selEnd) {
     ed.setSelectionRange(selStart, typeof selEnd === 'number' ? selEnd : selStart);
   }
   return true;
+}
+
+function dtPad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+/**
+ * Ctrl+; 插日期 / Ctrl+Shift+; 插时间，按光标处覆盖写入。
+ * 走 execCommand('insertText')（replaceEditorText），所以插错了 Ctrl+Z 一步就退掉。
+ */
+function insertDateTime(withTime) {
+  const d = new Date();
+  const text = withTime
+    ? `${dtPad2(d.getHours())}:${dtPad2(d.getMinutes())}`
+    : `${d.getFullYear()}-${dtPad2(d.getMonth() + 1)}-${dtPad2(d.getDate())}`;
+  const ed = el.editor;
+  const s = ed.selectionStart;
+  const e = ed.selectionEnd;
+  replaceEditorText(text, s, e, s + text.length, s + text.length);
+  markEdited();
 }
 
 function tabUnitWidth(pos) {
@@ -1000,44 +1023,15 @@ if (el.btnEmoji) el.btnEmoji.addEventListener('click', () => toggleDrawer('emoji
   pop.setAttribute('aria-label', '输入补全候选');
   document.body.appendChild(pop);
 
-  const mirror = document.createElement('div');
-  mirror.className = 'ac-mirror';
-  mirror.setAttribute('aria-hidden', 'true');
-  document.body.appendChild(mirror);
-
   let items = [];
   let active = 0;
   let mode = '';      // 'note' | 'tag'
   let from = 0;       // 替换区间起点（'[[' 或 '#' 之后）
   let query = '';
 
-  /** 用镜像 div 量出光标在页面上的坐标（textarea 本身拿不到 caret 位置） */
+  /** 光标在页面上的坐标（镜像 div 逻辑统一在 caretPagePoint） */
   function caretPoint() {
-    const cs = getComputedStyle(ta);
-    const rect = ta.getBoundingClientRect();
-    const props = [
-      'boxSizing', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight',
-      'letterSpacing', 'wordSpacing', 'textIndent', 'textTransform',
-      'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
-      'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
-      'whiteSpace', 'overflowWrap', 'wordBreak',
-    ];
-    mirror.style.position = 'absolute';
-    mirror.style.left = '-10000px';
-    mirror.style.top = '0';
-    mirror.style.visibility = 'hidden';
-    mirror.style.whiteSpace = 'pre-wrap';
-    mirror.style.overflowWrap = 'break-word';
-    for (const p of props) mirror.style[p] = cs[p];
-    mirror.style.width = `${ta.clientWidth}px`;
-    mirror.textContent = ta.value.slice(0, ta.selectionStart);
-    const marker = document.createElement('span');
-    marker.textContent = '\u200b';
-    mirror.appendChild(marker);
-    const lineH = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.6;
-    const top = rect.top + (parseFloat(cs.borderTopWidth) || 0) + marker.offsetTop - ta.scrollTop + lineH;
-    const left = rect.left + (parseFloat(cs.borderLeftWidth) || 0) + marker.offsetLeft - ta.scrollLeft;
-    return { top, left };
+    return caretPagePoint(ta.selectionStart, ta);
   }
 
   function position() {
@@ -1205,3 +1199,591 @@ if (el.btnEmoji) el.btnEmoji.addEventListener('click', () => toggleDrawer('emoji
   ta.addEventListener('blur', () => setTimeout(close, 120));
   window.addEventListener('resize', () => { if (!pop.hidden) position(); });
 })();
+
+/* ================================================================
+ *  选区浮动工具条 / 行内颜色 / 斜杠命令 / 中文写作工具
+ * ================================================================ */
+
+let caretMirrorEl = null;
+
+/** 用镜像 div 量出 textarea 里第 pos 个字符在页面上的坐标（含该行行底） */
+function caretPagePoint(pos, ta) {
+  const area = ta || el.editor;
+  const cs = getComputedStyle(area);
+  if (!caretMirrorEl) {
+    caretMirrorEl = document.createElement('div');
+    caretMirrorEl.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(caretMirrorEl);
+  }
+  const m = caretMirrorEl;
+  m.style.cssText = 'position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;';
+  const props = [
+    'boxSizing', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight',
+    'letterSpacing', 'wordSpacing', 'textIndent', 'textTransform',
+    'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+    'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+  ];
+  for (const p of props) m.style[p] = cs[p];
+  m.style.width = `${area.clientWidth}px`;
+  const start = Math.max(0, Math.min(pos, area.value.length));
+  m.textContent = area.value.slice(0, start);
+  const marker = document.createElement('span');
+  marker.textContent = '\u200b';
+  m.appendChild(marker);
+  const lineH = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.6;
+  const rect = area.getBoundingClientRect();
+  return {
+    top: rect.top + (parseFloat(cs.borderTopWidth) || 0) + marker.offsetTop - area.scrollTop + lineH,
+    left: rect.left + (parseFloat(cs.borderLeftWidth) || 0) + marker.offsetLeft - area.scrollLeft,
+    lineH,
+  };
+}
+
+/** 可撤销地删掉编辑区的 [a, b)（用 execCommand('delete')，能进原生 undo 栈） */
+function deleteEditorRange(a, b) {
+  const ed = el.editor;
+  if (a >= b) return true;
+  let ok = false;
+  try {
+    ed.focus();
+    ed.setSelectionRange(a, b);
+    ok = document.execCommand('delete');
+  } catch (err) {
+    ok = false;
+  }
+  if (!ok) ed.setRangeText('', a, b, 'end');
+  ed.setSelectionRange(a, a);
+  return ok;
+}
+
+/* ---------- 1. 选中文字后浮出的工具条 ---------- */
+
+const fmtBar = document.createElement('div');
+fmtBar.className = 'fmt-bar';
+fmtBar.hidden = true;
+fmtBar.setAttribute('role', 'toolbar');
+fmtBar.setAttribute('aria-label', '文字格式');
+
+const fmtColors = document.createElement('div');
+fmtColors.className = 'fmt-colors';
+fmtColors.hidden = true;
+document.body.append(fmtBar, fmtColors);
+
+const FMT_BUTTONS = [
+  { act: 'bold', label: 'B', cls: 'fmt-b', title: '加粗 Ctrl+B' },
+  { act: 'italic', label: 'I', cls: 'fmt-i', title: '斜体 Ctrl+I' },
+  { act: 'strike', label: 'S', cls: 'fmt-s', title: '删除线 ~~文字~~' },
+  { act: 'mark', label: 'H', cls: '', title: '高亮 ==文字==' },
+  { act: 'code', label: '</>', cls: 'fmt-code', title: '行内代码' },
+  { sep: true },
+  { act: 'link', label: '链接', cls: '', title: '插入链接 Ctrl+K' },
+  { act: 'color', label: '颜色', cls: '', title: '文字色 / 底色' },
+];
+
+for (const item of FMT_BUTTONS) {
+  if (item.sep) {
+    const sep = document.createElement('span');
+    sep.className = 'fmt-sep';
+    fmtBar.appendChild(sep);
+    continue;
+  }
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.dataset.act = item.act;
+  btn.className = item.cls;
+  btn.title = item.title;
+  btn.textContent = item.label;
+  fmtBar.appendChild(btn);
+}
+
+function hideFmtBar() {
+  fmtBar.hidden = true;
+  fmtColors.hidden = true;
+}
+
+function updateFmtBar() {
+  const ed = el.editor;
+  if (document.activeElement !== ed) return hideFmtBar();
+  const s = ed.selectionStart;
+  const e = ed.selectionEnd;
+  if (s === e || !ed.value.slice(s, e).trim()) return hideFmtBar();
+  // 选区可能跨行：取首行行顶和末行行底，整块避让，而不是只按光标那一点算
+  const ptS = caretPagePoint(Math.min(s, e));
+  const ptE = caretPagePoint(Math.max(s, e));
+  const lineH = ptE.lineH;
+  const selTop = ptS.top - lineH;
+  const selBottom = ptE.top;
+  const cx = (ptS.left + ptE.left) / 2;
+
+  fmtBar.hidden = false;
+  const w = fmtBar.offsetWidth || 256;
+  const h = fmtBar.offsetHeight || 36;
+  const GAP = 8;
+  const rect = ed.getBoundingClientRect();
+  const cs = getComputedStyle(ed);
+  const padR = parseFloat(cs.paddingRight) || 0;
+  const padL = parseFloat(cs.paddingLeft) || 0;
+  const textRight = rect.right - padR;
+  const textLeft = rect.left + padL;
+
+  let pos = '';
+  let left = 0;
+  let top = 0;
+
+  // 编辑器限宽居中后两侧有空白（宽屏 375px 级），能塞下就贴正文右侧，
+  // 完全不压正文；塞不下再退回选区上方 / 下方
+  if (padR >= w + 16 && textRight + GAP + w <= window.innerWidth - 8) {
+    pos = 'side';
+    left = textRight + GAP;
+    top = Math.max(8, Math.min(selTop + (lineH - h) / 2, window.innerHeight - h - 8));
+  } else if (padL >= w + 16 && textLeft - GAP - w >= 8) {
+    pos = 'side-left';
+    left = textLeft - GAP - w;
+    top = Math.max(8, Math.min(selTop + (lineH - h) / 2, window.innerHeight - h - 8));
+  } else {
+    pos = 'above';
+    top = selTop - h - GAP;
+    if (top < 8) {
+      pos = 'below';
+      top = selBottom + GAP;
+      if (top > window.innerHeight - h - 8) top = Math.max(8, Math.min(selTop - h - GAP, window.innerHeight - h - 8));
+    }
+    left = Math.max(8, Math.min(cx - w / 2, window.innerWidth - w - 8));
+  }
+
+  fmtBar.dataset.pos = pos;
+  fmtBar.style.setProperty('--arrow-x', `${Math.round(Math.max(12, Math.min(cx - left, w - 12)))}px`);
+  fmtBar.style.setProperty('--arrow-y', `${Math.round(Math.max(12, Math.min(selTop + lineH / 2 - top, h - 12)))}px`);
+  fmtBar.style.left = `${Math.round(left)}px`;
+  fmtBar.style.top = `${Math.round(top)}px`;
+  if (!fmtColors.hidden) positionColorPanel();
+}
+
+function runFmt(act) {
+  const ed = el.editor;
+  if (ed.selectionStart === ed.selectionEnd) return hideFmtBar();
+  if (act === 'bold') wrapSelection('**', '**', '加粗文字');
+  else if (act === 'italic') wrapSelection('*', '*', '斜体文字');
+  else if (act === 'strike') wrapSelection('~~', '~~', '删除线');
+  else if (act === 'mark') wrapSelection('==', '==', '高亮');
+  else if (act === 'code') wrapSelection('`', '`', '代码');
+  else if (act === 'link') insertLink();
+  else if (act === 'color') { openColorPanel(); return; }
+  hideFmtBar();
+}
+
+fmtBar.addEventListener('mousedown', (event) => {
+  // 不夺焦点，否则 textarea 的选区会塌掉
+  if (event.target.closest('button')) event.preventDefault();
+});
+fmtBar.addEventListener('click', (event) => {
+  const btn = event.target.closest('button');
+  if (btn) runFmt(btn.dataset.act);
+});
+
+/* 颜色面板 */
+function buildColorPanel() {
+  fmtColors.textContent = '';
+  const rows = [{ bg: false, label: '文字' }, { bg: true, label: '底色' }];
+  for (const r of rows) {
+    const row = document.createElement('div');
+    row.className = 'fc-row';
+    const lab = document.createElement('span');
+    lab.className = 'fc-label';
+    lab.textContent = r.label;
+    row.appendChild(lab);
+    for (const c of TEXT_COLORS) {
+      const dot = document.createElement('button');
+      dot.type = 'button';
+      dot.className = 'fc-dot' + (r.bg ? ' bg' : '');
+      dot.dataset.color = c;
+      dot.dataset.bg = r.bg ? '1' : '';
+      dot.title = `${r.label}${TEXT_COLOR_NAMES[c]}`;
+      dot.style.background = r.bg
+        ? `color-mix(in srgb, var(--tc-${c}) 42%, transparent)`
+        : `var(--tc-${c})`;
+      row.appendChild(dot);
+    }
+    fmtColors.appendChild(row);
+  }
+  const foot = document.createElement('div');
+  foot.className = 'fc-row';
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'fc-dot';
+  clear.style.background = 'transparent';
+  clear.title = '清除这层颜色标记';
+  clear.textContent = '✕';
+  clear.style.fontSize = '11px';
+  clear.style.lineHeight = '1';
+  clear.dataset.clear = '1';
+  foot.appendChild(clear);
+  fmtColors.appendChild(foot);
+}
+
+function positionColorPanel() {
+  const r = fmtBar.getBoundingClientRect();
+  const w = fmtColors.offsetWidth || 220;
+  const h = fmtColors.offsetHeight || 70;
+  const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
+  let top = r.bottom + 6;
+  if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 6);
+  fmtColors.style.left = `${Math.round(left)}px`;
+  fmtColors.style.top = `${Math.round(top)}px`;
+}
+
+function openColorPanel() {
+  if (fmtColors.hidden) {
+    buildColorPanel();
+    fmtColors.hidden = false;
+  } else {
+    fmtColors.hidden = true;
+    return;
+  }
+  positionColorPanel();
+}
+
+fmtColors.addEventListener('mousedown', (event) => {
+  if (event.target.closest('button')) event.preventDefault();
+});
+fmtColors.addEventListener('click', (event) => {
+  const dot = event.target.closest('button');
+  if (!dot) return;
+  if (dot.dataset.clear) clearInlineColor();
+  else applyInlineColor(dot.dataset.color, !!dot.dataset.bg);
+});
+
+const COLOR_NAMES_RE = () => TEXT_COLORS.join('|');
+
+/** 给选区套 {red:…} / {bg:red:…}；外面已经套着颜色就换掉，不套娃 */
+function applyInlineColor(name, isBg) {
+  const ed = el.editor;
+  const v = ed.value;
+  let s = ed.selectionStart;
+  let e = ed.selectionEnd;
+  if (s === e || !v.slice(s, e).trim()) { hideFmtBar(); return; }
+  const names = COLOR_NAMES_RE();
+  const open = new RegExp(`\\{(?:bg:)?(?:${names}):$`).exec(v.slice(0, s));
+  if (open && /^\}/.test(v.slice(e))) { s -= open[0].length; e += 1; }
+  let text = v.slice(s, e);
+  text = text.replace(new RegExp(`\\{(?:bg:)?(?:${names}):([^{}\\n]*)\\}`, 'g'), '$1');
+  const prefix = isBg ? `{bg:${name}:` : `{${name}:`;
+  const payload = `${prefix}${text}}`;
+  replaceEditorText(payload, s, e, s + prefix.length, s + prefix.length + text.length);
+  markEdited();
+  hideFmtBar();
+}
+
+/** 去掉选区外面那一层颜色标记 */
+function clearInlineColor() {
+  const ed = el.editor;
+  const v = ed.value;
+  let s = ed.selectionStart;
+  let e = ed.selectionEnd;
+  if (s === e) return;
+  const names = COLOR_NAMES_RE();
+  const open = new RegExp(`\\{(?:bg:)?(?:${names}):$`).exec(v.slice(0, s));
+  if (!open || !/^\}/.test(v.slice(e))) {
+    toast('选区外面没有颜色标记');
+    hideFmtBar();
+    return;
+  }
+  s -= open[0].length;
+  e += 1;
+  const body = v.slice(s + open[0].length, e - 1);
+  replaceEditorText(body, s, e, s, s + body.length);
+  markEdited();
+  hideFmtBar();
+}
+
+el.editor.addEventListener('mouseup', () => setTimeout(updateFmtBar, 0));
+el.editor.addEventListener('keyup', (event) => {
+  if (event.key === 'Shift' || event.key === 'Escape') return;
+  updateFmtBar();
+});
+el.editor.addEventListener('input', hideFmtBar);
+el.editor.addEventListener('scroll', () => { if (!fmtBar.hidden) updateFmtBar(); }, { passive: true });
+el.editor.addEventListener('blur', () => setTimeout(() => {
+  if (document.activeElement !== el.editor) hideFmtBar();
+}, 120));
+document.addEventListener('selectionchange', () => {
+  if (document.activeElement !== el.editor) return;
+  if (el.editor.selectionStart === el.editor.selectionEnd) hideFmtBar();
+});
+document.addEventListener('mousedown', (event) => {
+  if (fmtBar.contains(event.target) || fmtColors.contains(event.target)) return;
+  hideFmtBar();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') hideFmtBar();
+});
+window.addEventListener('resize', hideFmtBar);
+
+/* ---------- 3. 斜杠命令 / 块插入 ---------- */
+
+const slashPop = document.createElement('div');
+slashPop.className = 'ac-pop';
+slashPop.hidden = true;
+slashPop.setAttribute('role', 'listbox');
+slashPop.setAttribute('aria-label', '插入内容块');
+document.body.appendChild(slashPop);
+
+let slashItems = [];
+let slashActive = 0;
+let slashFrom = -1;
+let slashSig = '';          // 当前列表的「签名」，一样就不重建 DOM
+let slashHoverLock = 0;     // 刚重建 / 刚用键盘移动时，短暂忽略鼠标悬停
+
+/** 当前行换掉前缀（列表 / 标题 / 引用），光标落到行尾 */
+function prefixCurrentLine(prefix) {
+  const ed = el.editor;
+  const { value, start, end } = lineBoundsAt(ed.selectionStart);
+  const line = value.slice(start, end);
+  const indent = /^(\s*)/.exec(line)[1];
+  const body = line.slice(indent.length).replace(/^(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|>\s*)/, '');
+  const next = indent + prefix + body;
+  replaceEditorText(next, start, end, start + next.length, start + next.length);
+  markEdited();
+}
+
+function insertFenceAtCaret() {
+  const ed = el.editor;
+  const { value, start, end } = lineBoundsAt(ed.selectionStart);
+  const insert = '```js\n\n```';
+  const next = value.slice(0, start) + insert + value.slice(end);
+  applyText(next, start + 6, { force: true });
+  markEdited();
+}
+
+const SLASH_MENU = [
+  { label: '标题 1', k: 'h1 标题 biaoti', act: () => toggleHeading(1) },
+  { label: '标题 2', k: 'h2 标题', act: () => toggleHeading(2) },
+  { label: '标题 3', k: 'h3 标题', act: () => toggleHeading(3) },
+  { label: '正文段落', k: 'p 正文 段落', act: () => toggleHeading(0) },
+  { label: '待办清单', k: 'todo 待办 任务', act: () => runInsert('todo') },
+  { label: '无序列表', k: 'ul list 列表 无序', act: () => prefixCurrentLine('- ') },
+  { label: '有序列表', k: 'ol 数字 有序', act: () => prefixCurrentLine('1. ') },
+  { label: '引用', k: 'quote 引用', act: () => runInsert('quote') },
+  { label: '代码块', k: 'code 代码', act: () => insertFenceAtCaret() },
+  { label: '表格', k: 'table 表格', act: () => runInsert('table') },
+  { label: '公式块', k: 'math 公式 latex', act: () => runInsert('mathblock') },
+  { label: '行内公式', k: 'inline math 行内公式', act: () => runInsert('math') },
+  { label: '分割线', k: 'hr 分割线', act: () => runInsert('hr') },
+  { label: '高亮块', k: 'callout 高亮 提示', act: () => runInsert('callout') },
+  { label: '折叠块', k: 'fold 折叠 收起', act: () => runInsert('fold') },
+  { label: '时间线', k: 'timeline 时间线', act: () => runInsert('timeline') },
+  { label: '步骤条', k: 'steps 步骤 流程', act: () => runInsert('steps') },
+  { label: '进度条', k: 'progress 进度', act: () => runInsert('progress') },
+  { label: '状态徽章', k: 'badge 徽章 标签', act: () => runInsert('badge') },
+  { label: '日历', k: 'calendar 日历', act: () => runInsert('calendar') },
+  { label: '流程图', k: 'mermaid 流程图 时序图', act: () => runInsert('mermaid') },
+  { label: '分栏两列', k: 'cols 分栏 两列', act: () => runInsert('cols') },
+  { label: '图片并排', k: 'grid 并排 图片对比', act: () => runInsert('grid') },
+  { label: '目录', k: 'toc 目录', act: () => runInsert('toc') },
+  { label: '脚注', k: 'footnote 脚注', act: () => runInsert('footnote') },
+  { label: '图片', k: 'image 图片 截图', act: () => runInsert('image') },
+  { label: '附件', k: 'file 附件', act: () => runInsert('file') },
+  { label: '视频 / 音频', k: 'video audio 视频 音频', act: () => runInsert('video') },
+  { label: 'PDF 内嵌', k: 'pdf', act: () => runInsert('pdf') },
+  { label: '表情', k: 'emoji 表情', act: () => runInsert('emoji') },
+];
+
+function closeSlash() {
+  if (slashPop.hidden) return;
+  slashPop.hidden = true;
+  slashPop.textContent = '';
+  slashItems = [];
+  slashActive = 0;
+  slashFrom = -1;
+  slashSig = '';
+}
+
+/**
+ * 只往 DOM 上刷「哪一行是高亮」，不重建节点。
+ * 以前高亮变化靠 renderSlash() 整个重建：节点一换，鼠标下面的元素也换了，
+ * 浏览器会补发 mouseenter 把 active 顶回鼠标那一行——所以 ↑ 按下去像是没反应、
+ * 而且 mousedown 和 mouseup 落在不同节点上，click 根本不触发（点选也废了）。
+ */
+function paintSlashActive() {
+  const rows = slashPop.querySelectorAll('.ac-row');
+  rows.forEach((row, i) => {
+    const on = i === slashActive;
+    row.classList.toggle('active', on);
+    row.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  const cur = rows[slashActive];
+  if (cur) {
+    // 只滚面板自己，别用 scrollIntoView——它会把整个页面也一起滚走
+    const top = cur.offsetTop;
+    const bottom = top + cur.offsetHeight;
+    const viewTop = slashPop.scrollTop;
+    const viewBottom = viewTop + slashPop.clientHeight;
+    if (top < viewTop) slashPop.scrollTop = top;
+    else if (bottom > viewBottom) slashPop.scrollTop = bottom - slashPop.clientHeight;
+  }
+}
+
+function renderSlash() {
+  slashPop.textContent = '';
+  slashItems.forEach((it, i) => {
+    const row = document.createElement('div');
+    row.className = 'ac-row';
+    row.dataset.idx = String(i);
+    row.setAttribute('role', 'option');
+    const main = document.createElement('span');
+    main.className = 'ac-main';
+    main.textContent = it.label;
+    const sub = document.createElement('span');
+    sub.className = 'ac-sub';
+    sub.textContent = it.k.split(' ')[0];
+    row.append(main, sub);
+    row.addEventListener('mouseenter', () => {
+      if (Date.now() < slashHoverLock) return;   // 刚重建 / 刚用键盘选过，别抢
+      if (slashActive === i) return;
+      slashActive = i;
+      paintSlashActive();
+    });
+    row.addEventListener('click', () => slashAccept(i));
+    slashPop.appendChild(row);
+  });
+  slashHoverLock = Date.now() + 150;
+  paintSlashActive();
+}
+
+function positionSlash() {
+  const pt = caretPagePoint(slashFrom >= 0 ? slashFrom : el.editor.selectionStart);
+  slashPop.hidden = false;
+  const w = slashPop.offsetWidth || 240;
+  const h = slashPop.offsetHeight || 200;
+  const left = Math.max(8, Math.min(pt.left, window.innerWidth - w - 12));
+  let top = pt.top + 4;
+  if (top + h > window.innerHeight - 12) top = Math.max(12, pt.top - h - 24);
+  slashPop.style.left = `${Math.round(left)}px`;
+  slashPop.style.top = `${Math.round(top)}px`;
+}
+
+function slashDetect() {
+  const ed = el.editor;
+  if (document.activeElement !== ed) return closeSlash();
+  if (ed.selectionStart !== ed.selectionEnd) return closeSlash();
+  const pos = ed.selectionStart;
+  const before = ed.value.slice(Math.max(0, pos - 26), pos);
+  // 只认行首 / 空白 / 中文标点后面的 `/`，`1/2`、`http://` 不弹
+  const m = /(?:^|[\s\u3000，。、；：！？（）【】])\/([^\s/\n]{0,12})$/.exec(before);
+  if (!m) return closeSlash();
+  const q = m[1];
+  slashFrom = pos - q.length - 1;
+  const term = q.trim().toLowerCase();
+  const pool = term
+    ? SLASH_MENU.filter((it) => (it.label + ' ' + it.k).toLowerCase().indexOf(term) >= 0)
+    : SLASH_MENU;
+  const next = pool.slice(0, 12);
+  if (!next.length) return closeSlash();
+  const sig = next.map((it) => it.label).join('|');
+  if (sig !== slashSig) {
+    slashSig = sig;
+    slashItems = next;
+    slashActive = 0;
+    renderSlash();
+  }
+  slashPop.hidden = false;
+  positionSlash();
+}
+
+function slashAccept(i) {
+  const it = slashItems[i];
+  if (!it) return;
+  const pos = el.editor.selectionStart;
+  const from = slashFrom;
+  closeSlash();
+  if (from >= 0) deleteEditorRange(from, pos);
+  markEdited();
+  it.act();
+}
+
+function slashMove(step) {
+  if (!slashItems.length) return;
+  slashActive = (slashActive + step + slashItems.length) % slashItems.length;
+  slashHoverLock = Date.now() + 400;   // 键盘刚动过，鼠标先别抢
+  paintSlashActive();
+}
+
+/** 斜杠菜单打开时先把方向键 / 回车 / Esc 吃掉；返回 true 表示已处理 */
+function slashKey(event) {
+  if (slashPop.hidden || event.isComposing) return false;
+  const key = event.key;
+  if (key === 'ArrowDown') { event.preventDefault(); event.stopPropagation(); slashMove(1); return true; }
+  if (key === 'ArrowUp') { event.preventDefault(); event.stopPropagation(); slashMove(-1); return true; }
+  if (key === 'Enter' || (key === 'Tab' && !event.shiftKey)) {
+    event.preventDefault();
+    event.stopPropagation();
+    slashAccept(slashActive);
+    return true;
+  }
+  if (key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeSlash(); return true; }
+  return false;
+}
+
+// 整块面板都不许夺焦点：点行、点行间空隙都不会让 textarea 失焦，
+// 否则 blur 定时器会把菜单关掉，mousedown / mouseup 分属两个节点时 click 也不触发
+slashPop.addEventListener('mousedown', (event) => event.preventDefault());
+slashPop.addEventListener('contextmenu', (event) => event.preventDefault());
+
+el.editor.addEventListener('input', slashDetect);
+el.editor.addEventListener('click', () => { if (!slashPop.hidden) slashDetect(); });
+el.editor.addEventListener('scroll', () => { if (!slashPop.hidden) positionSlash(); }, { passive: true });
+el.editor.addEventListener('blur', () => setTimeout(() => {
+  if (document.activeElement !== el.editor) closeSlash();
+}, 150));
+window.addEventListener('resize', closeSlash);
+
+/* ---------- 4. 中文写作：中英文加空格 / 标点全角 ---------- */
+
+const CJK_RANGE = '\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff';
+const CJK_JOIN_RE = new RegExp(`([${CJK_RANGE}])([A-Za-z0-9])`, 'g');
+const ASCII_JOIN_RE = new RegExp(`([A-Za-z0-9])([${CJK_RANGE}])`, 'g');
+const PUNCT_RE = /([\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])([,;:?!])(?=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])/g;
+const PUNCT_MAP = { ',': '，', ';': '；', ':': '：', '?': '？', '!': '！' };
+
+function panguSegment(text) {
+  return text.replace(CJK_JOIN_RE, '$1 $2').replace(ASCII_JOIN_RE, '$1 $2');
+}
+
+function punctSegment(text) {
+  return text.replace(PUNCT_RE, (whole, a, b) => a + PUNCT_MAP[b]);
+}
+
+/** 只处理正文段，围栏 / 行内代码 / 链接目标 / 裸 URL 原样保留 */
+function mapOutsideCode(src, fn) {
+  const parts = src.split(/(```[\s\S]*?```|`[^`\n]*`|\]\([^)\n]*\)|https?:\/\/[^\s)）]+)/g);
+  return parts.map((part, i) => (i % 2 === 1 ? part : fn(part))).join('');
+}
+
+function applyWritingTool(kind) {
+  const ed = el.editor;
+  const v = ed.value;
+  const s = ed.selectionStart;
+  const e = ed.selectionEnd;
+  const scopeAll = s === e;
+  const from = scopeAll ? 0 : s;
+  const to = scopeAll ? v.length : e;
+  const src = v.slice(from, to);
+  const fn = kind === 'punct' ? punctSegment : panguSegment;
+  const out = mapOutsideCode(src, fn);
+  if (out === src) {
+    toast(kind === 'punct' ? '没有需要改成全角的标点' : '中英文之间已经都有空格了');
+    return;
+  }
+  const delta = out.length - src.length;
+  if (scopeAll) {
+    const caret = Math.max(0, Math.min(v.length + delta, ed.selectionStart + delta));
+    replaceEditorText(out, from, to, caret, caret);
+  } else {
+    replaceEditorText(out, from, to, from, from + out.length);
+  }
+  markEdited();
+  const n = kind === 'punct'
+    ? (out.match(/[，；：？！]/g) || []).length - (src.match(/[，；：？！]/g) || []).length
+    : delta;
+  toast(kind === 'punct' ? `规整了 ${n} 个标点（Ctrl+Z 可撤销）` : `加了 ${n} 处空格（Ctrl+Z 可撤销）`);
+}

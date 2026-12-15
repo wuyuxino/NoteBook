@@ -191,6 +191,10 @@ function mediaCardHtml(kind, name, src) {
 
 const BADGE_COLORS = ['purple', 'blue', 'green', 'orange', 'red', 'gray'];
 
+/** 行内文字色 / 底色可用的颜色名（{red:文字} / {bg:red:文字}） */
+const TEXT_COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray'];
+const TEXT_COLOR_NAMES = { red: '红', orange: '橙', yellow: '黄', green: '绿', blue: '蓝', purple: '紫', gray: '灰' };
+
 function inlineMd(raw, lineNo) {
   const slots = [];
   const stash = (html) => { slots.push(html); return `\u0001${slots.length - 1}\u0001`; };
@@ -236,10 +240,16 @@ function inlineMd(raw, lineNo) {
 
   s = escapeHtml(s);
   // 图片：![alt](assets/x.png) 或带尺寸 ![alt](assets/x.png =400) / =400x300 / =x300
-  s = s.replace(/!\[([^\]\n]*)\]\(([^)\s]+)(?:\s*=\s*(\d{0,4})(?:x(\d{0,4}))?)?\)/g,
-    (_, alt, src, w, h) => (assetIsMissing(src)
-      ? missingFileHtml('image', alt, src)
-      : `<img src="${resolveAsset(src)}" alt="${alt}"${imgSizeAttr(w, h)} loading="lazy">`));
+  //        也支持图注：![alt](assets/x.png "图注文字")
+  //        注意此时整行已经过 escapeHtml，标题两侧的引号可能是 &quot;
+  s = s.replace(/!\[([^\]\n]*)\]\(([^)\s]+)(?:\s*=\s*(\d{0,4})(?:x(\d{0,4}))?)?(?:\s+(&quot;|")([^"\n]*?)\5)?\)/g,
+    (_, alt, src, w, h, q, cap) => {
+      if (assetIsMissing(src)) return missingFileHtml('image', alt, src);
+      const img = `<img src="${resolveAsset(src)}" alt="${alt}"${imgSizeAttr(w, h)} loading="lazy">`;
+      return cap && cap.trim()
+        ? `<figure class="img-fig">${img}<figcaption>${cap}</figcaption></figure>`
+        : img;
+    });
   s = s.replace(/\[\[([^\]\n]+)\]\]/g, (_, rawName) => {
     const name = rawName.trim();
     const exists = knownNotes.has(name);
@@ -259,6 +269,11 @@ function inlineMd(raw, lineNo) {
   s = s.replace(/\^([^\^\s\n]+)\^/g, '<sup>$1</sup>');
   s = s.replace(/~([^~\s\n]+)~/g, '<sub>$1</sub>');
   s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  // 文字色 {red:文字} / 底色 {bg:yellow:文字}：只认白名单里的颜色名，
+  // 免得把正文里手写的 {key:value}、JSON 片段当成语法
+  s = s.replace(/\{(bg:)?([a-z]+):([^{}\n]+)\}/g, (whole, bg, name, body) => (
+    TEXT_COLORS.indexOf(name) >= 0 ? `<span class="${bg ? 'tb-' : 'tc-'}${name}">${body}</span>` : whole
+  ));
   s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => slots[Number(i)] || '');
   return s;
 }

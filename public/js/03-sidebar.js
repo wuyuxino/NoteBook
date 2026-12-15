@@ -285,7 +285,14 @@ function noteRow(note, depth) {
 
   const meta = document.createElement('div');
   meta.className = 'note-item-meta';
-  meta.textContent = `${fmtTime(note.mtime)} · ${note.size} 字`;
+  // 日期靠左、字数靠右：两段各占一头，扫列表时数位对齐、不会因为字数位数不同而参差
+  const metaDate = document.createElement('span');
+  metaDate.className = 'note-item-date';
+  metaDate.textContent = fmtTime(note.mtime);
+  const metaWords = document.createElement('span');
+  metaWords.className = 'note-item-words';
+  metaWords.textContent = `${note.size} 字`;
+  meta.append(metaDate, metaWords);
 
   const star = document.createElement('button');
   star.type = 'button';

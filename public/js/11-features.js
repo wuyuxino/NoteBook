@@ -14,11 +14,76 @@ let searchReqSeq = 0;          // 搜索请求序号：过期的在途结果直�
 let searchInFlight = null;     // 当前在途的搜索 Promise，Enter 可复用而不是重复发起
 let searchInFlightQuery = '';  // 在途请求对应的搜索词，词变了不复用
 
+let searchHistOpen = false;
+
 function closeSearchPanel() {
   if (!el.searchPanel) return;
   el.searchPanel.hidden = true;
   el.searchPanel.textContent = '';
+  searchHistOpen = false;
 }
+
+/* ---------- 1b. 最近搜索：空白时点搜索框就列出来 ---------- */
+
+const SEARCH_HISTORY_KEY = 'nb.searchHistory';
+const SEARCH_HISTORY_MAX = 5;
+
+function loadSearchHistory() {
+  try {
+    const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(list)) return [];
+    return list.filter((x) => typeof x === 'string' && x.trim()).slice(0, SEARCH_HISTORY_MAX);
+  } catch {
+    return [];                       // 隐私模式 / 坏数据：当成没有历史
+  }
+}
+
+function saveSearchHistory(list) {
+  try { localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(list)); } catch { /* 忽略 */ }
+}
+
+/** 记一条查询：去重后插到最前，只留 5 条 */
+function rememberSearch(query) {
+  const q = String(query || '').trim();
+  if (!q) return;
+  const list = loadSearchHistory().filter((x) => x !== q);
+  list.unshift(q);
+  saveSearchHistory(list.slice(0, SEARCH_HISTORY_MAX));
+}
+
+function renderSearchHistory() {
+  if (!el.searchPanel) return false;
+  const list = loadSearchHistory();
+  if (!list.length) return false;
+  el.searchPanel.innerHTML = '<div class="search-head search-head-hist"><span>最近搜索</span>'
+    + '<button type="button" class="search-head-act" data-act="clear">清空</button></div>'
+    + list.map((q, i) => `<button type="button" class="search-row" data-hist="${i}">`
+      + `<span class="search-row-head"><b>${escapeHtml(q)}</b>`
+      + '<span class="search-row-hint">最近</span></span>'
+      + '</button>').join('');
+  el.searchPanel.hidden = false;
+  searchHistOpen = true;
+  return true;
+}
+
+el.searchPanel.addEventListener('click', (event) => {
+  const clear = event.target.closest('[data-act="clear"]');
+  if (clear) {
+    saveSearchHistory([]);
+    closeSearchPanel();
+    setStatus('已清空最近搜索');
+    return;
+  }
+  const row = event.target.closest('[data-hist]');
+  if (!row) return;
+  const q = loadSearchHistory()[Number(row.dataset.hist)];
+  if (!q) return;
+  el.search.value = q;
+  renderList();
+  closeSearchPanel();
+  runFullSearch(q);
+});
 
 async function runFullSearch(query) {
   const q = String(query || '').trim();
@@ -64,6 +129,7 @@ async function runFullSearch(query) {
     const btn = el.searchPanel.querySelector(`.search-row[data-idx="${i}"]`);
     if (!btn) return;
     btn.addEventListener('click', () => {
+      rememberSearch(q);
       closeSearchPanel();
       openNoteWithSearch(it.id, q);
     });
@@ -206,21 +272,36 @@ el.search.addEventListener('input', () => {
     ++searchReqSeq;
     searchInFlight = null;
     searchInFlightQuery = '';
-    closeSearchPanel(); searchQuery = ''; clearSearchHighlight(); return;
+    closeSearchPanel(); searchQuery = ''; clearSearchHighlight();
+    renderSearchHistory();          // 清空输入就回到「最近搜索」
+    return;
   }
   searchPanelTimer = setTimeout(() => { runFullSearch(q); }, 420);
+});
+
+// 点进搜索框、里面还是空的：直接把最近 5 次查询摆出来
+el.search.addEventListener('focus', () => {
+  if (el.search.value.trim()) return;
+  renderSearchHistory();
 });
 
 el.search.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') {
     event.preventDefault();
     const q = el.search.value.trim();
-    if (!q) return;
+    if (!q) {
+      if (searchHistOpen) {        // 空输入按 Enter：直接搜最近那一条
+        const first = el.searchPanel.querySelector('[data-hist="0"]');
+        if (first) first.click();
+      }
+      return;
+    }
     if (el.searchPanel && !el.searchPanel.hidden) {
       const first = el.searchPanel.querySelector('.search-row');
       if (first) { first.click(); return; }
     }
     if (searchQuery && searchQuery === q && searchMarks.length) { nextSearchHit(); return; }
+    rememberSearch(q);
     clearTimeout(searchPanelTimer);
     // 同一搜索词已有在途请求就复用，避免 Enter 再发一次并发请求；词变了才重新搜
     const pending = (searchInFlight && searchInFlightQuery === q) ? searchInFlight : runFullSearch(q);
@@ -717,6 +798,8 @@ const PALETTE_COMMANDS = [
   { name: '保存当前笔记', hint: 'Ctrl+S', run: () => saveNow().then(() => setStatus('已保存', 'ok')) },
   { name: '查找与替换', hint: 'Ctrl+H', run: () => openReplace() },
   { name: '全文搜索', hint: 'Ctrl+F', run: () => { el.search.focus(); el.search.select(); } },
+  { name: '插入日期', hint: 'Ctrl+;', run: () => insertDateTime(false) },
+  { name: '插入时间', hint: 'Ctrl+Shift+;', run: () => insertDateTime(true) },
   { name: '折叠全部分类', hint: '侧栏树', run: collapseAllFolders },
   { name: '展开全部分类', hint: '侧栏树', run: expandAllFolders },
   { name: '全部待办', hint: '跨笔记复选框', run: () => openDrawer('todo') },
@@ -741,6 +824,9 @@ const PALETTE_COMMANDS = [
   { name: '导出 HTML', hint: '单文件、带样式', run: () => exportHtml() },
   { name: '整库备份（zip）', hint: '全部笔记 + 附件', run: () => downloadBackup() },
   { name: '对齐当前表格', hint: '把竖线排整齐', run: () => { if (alignTableAt(el.editor.selectionStart)) { markEdited(); toast('表格已对齐'); } else toast('光标不在表格里，或本来就已经对齐'); } },
+  { name: '中英文加空格', hint: '中文写作 · 有选区只改选区', run: () => applyWritingTool('pangu') },
+  { name: '标点改成全角', hint: '中文写作 · , ; : ? !', run: () => applyWritingTool('punct') },
+  { name: '清除行内颜色', hint: '选区外那层 {red:…}', run: () => clearInlineColor() },
   { name: '快捷键面板', hint: 'Ctrl+/', run: () => openShortcuts() },
   { name: '切换主题（深 / 浅 / 暖纸）', hint: '主题', run: () => applyTheme(nextTheme()) },
   { name: '飘雪背景（开 / 关）', hint: '主题', run: () => setSnow(!snowState.on) },

@@ -7,10 +7,12 @@
   --bg: #1e1e1e;
   --bg-side: #262626;
   --bg-input: #1b1b1b;
-  --bg-hover: #303030;
+  --bg-hover: #2d2d33;
   --bg-active: #37373d;
-  --border: #3a3a3a;
-  --border-soft: #303030;
+  /* 边界线比原来（#3a3a3a）柔一档：深色下 #3a3a3a 压在 #262626 上会亮出一道硬边，
+     表格 / 代码块 / 卡片全是这种边就会有「格子感」。软分隔留 --border-soft 做内部分隔 */
+  --border: #34343b;
+  --border-soft: #2c2c32;
   --text: #dcddde;
   --text-dim: #a2a2a7;
   --text-faint: #6f6f76;
@@ -33,6 +35,14 @@
   /* 正文排版：编辑器与预览共用，保证行节奏一致 */
   --body-font-size: 14.5px;
   --body-line-height: 1.78;
+  /* 行内文字色（{red:文字} / {bg:yellow:文字}） */
+  --tc-red: #ef6f6c;
+  --tc-orange: #e59a4a;
+  --tc-yellow: #d9b64a;
+  --tc-green: #63c98a;
+  --tc-blue: #6aa9ff;
+  --tc-purple: #b18cff;
+  --tc-gray: #a0a4ab;
   /* 代码高亮配色（暗色，One Dark 系） */
   --code-kw: #c792ea;
   --code-str: #a5d68a;
@@ -52,18 +62,27 @@
   --bg-input: #ffffff;
   --bg-hover: #ececf1;
   --bg-active: #e5e4ee;
-  --border: #e2e2e7;
-  --border-soft: #ebebf0;
+  --border: #e6e6ec;
+  --border-soft: #efeff4;
   --text: #24242a;
   --text-dim: #61616b;
   --text-faint: #9b9ba4;
   --accent: #6d5ce7;
   --accent-soft: rgba(109, 92, 231, .12);
   --danger: #d4463e;
-  --shadow: 0 8px 30px rgba(0, 0, 0, .12);
+  /* 浅色下阴影原来只有 .12 一层，浮层和卡片像「贴」在纸上；
+     补一层极淡的贴边阴影当轮廓，浮起来但不脏 */
+  --shadow: 0 8px 28px rgba(24, 24, 34, .10), 0 1px 2px rgba(24, 24, 34, .05);
   --popup-bg: #ffffff;
   --popup-shadow: 0 18px 50px rgba(0, 0, 0, .2), 0 0 0 1px rgba(0, 0, 0, .05);
   --mask: rgba(24, 24, 34, .42);
+  --tc-red: #c8382f;
+  --tc-orange: #b06612;
+  --tc-yellow: #8a6a00;
+  --tc-green: #1f7a4d;
+  --tc-blue: #1a5fb4;
+  --tc-purple: #6a3fc0;
+  --tc-gray: #5c6169;
   /* 代码高亮配色（浅色，GitHub Light 系） */
   --code-kw: #cf222e;
   --code-str: #0a6b20;
@@ -83,18 +102,25 @@
   --bg-input: #f8f2e6;
   --bg-hover: #e6d9bf;
   --bg-active: #dfd0b2;
-  --border: #d9c9a8;
-  --border-soft: #e4d7bc;
+  --border: #dccbab;
+  --border-soft: #e6d9c0;
   --text: #3f3325;
   --text-dim: #75654e;
   --text-faint: #9a8a70;
   --accent: #a86f32;
   --accent-soft: rgba(168, 111, 50, .16);
   --danger: #b5463a;
-  --shadow: 0 8px 30px rgba(90, 70, 40, .18);
+  --shadow: 0 8px 28px rgba(90, 70, 40, .15), 0 1px 2px rgba(90, 70, 40, .06);
   --popup-bg: #fbf5e9;
   --popup-shadow: 0 18px 50px rgba(90, 70, 40, .25), 0 0 0 1px rgba(90, 70, 40, .08);
   --mask: rgba(50, 38, 20, .42);
+  --tc-red: #a8342c;
+  --tc-orange: #96580f;
+  --tc-yellow: #7f5f00;
+  --tc-green: #256b45;
+  --tc-blue: #1f568f;
+  --tc-purple: #63409c;
+  --tc-gray: #6b5f4c;
   /* 代码高亮配色（暖纸，暖色低饱和档） */
   --code-kw: #9c4a1e;
   --code-str: #5a7a2e;
