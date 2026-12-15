@@ -6,6 +6,9 @@
 
 ## 最近更新（2026-12-15）
 
+- **前端也开始有测试了**：新增 `tests/ui.test.js`，零依赖——`mkdtemp` 临时笔记目录 + 临时端口起服务 + 系统自带 Chrome/Edge 开无头实例，用 Node 自带的 `WebSocket` 直接讲 CDP，不装 puppeteer。7 条不变量：正文列 812、工具条不压选区（单栏 + 分屏两种）、`Tab` 缩进可撤销、斜杠菜单 `↑` 绕到末项且滚进可视区、未捕获异常入账、Promise 拒绝入账。**验过有效性**：把工具条公式改回旧的 `selBottom - h - 6`，这条立刻变红。`test.bat` 现在两套一起跑。
+- **全局错误兜底**：以前全项目没有一处 `window.onerror`，KaTeX / Mermaid / PDF.js 抛一次未捕获异常，预览就静默停住、界面零提示。现在 `01-core.js` 挂上 `error` + `unhandledrejection`，异常进 `window.__nbErrors`（50 条上限，带堆栈和时间），3 秒节流弹一次红 toast；图片 / iframe 加载失败归到 `resource` 只记账不打扰。控制台敲 `__nbErrors` 就能翻这次会话的全部前端异常。
+
 - **编辑区也限宽居中**：编辑区文字列压到 **812px** 居中（预览的 `max-width: 880px` 减左右各 34px 内边距，正好也是 812），宽屏下一行不再拉到 1400px 那么长，抄写时不用左右摆头；分屏面板变窄时自动退回左右各 34px。实现用的是 `padding: max(34px, calc((100% - 812px) / 2))`，textarea 本身仍占满整栏——这样竖向滚动条还贴在面板右边，不会浮在半空。光标浮层走镜像 div，复制的是 `padding` 和 `clientWidth`，所以浮动工具条 / 斜杠菜单的定位不受影响（实测行首光标误差 0px）。
 - **侧栏行排版**：日期和字数拆成两段分列两头（日期靠左、字数靠右），字号 11px + `tabular-nums` 等宽数字，8761 字和 30 字也不会参差；行高从 53px 降到 51px 左右，一屏能多看一条。
 - **三套主题的边界柔化**：深色 `--border` 从 `#3a3a3a` 调到 `#34343b`、`--border-soft` `#2c2c32`，压在 `#262626` 上不再亮出一道硬边（原来表格 / 代码块 / 卡片全是这种边，整页有「格子感」）；`--bg-hover` 也跟着调成偏冷的 `#2d2d33`。浅色和暖纸补了一层贴边阴影 `0 1px 2px`，浮层和卡片终于像浮起来而不是贴在纸上。
@@ -116,6 +119,7 @@ NoteBook/
 │   │   └─ pdfjs/              PDF 阅读器（pdf.min.js + worker，1.4MB）
 │   └─ logo.svg
 ├─ tests/server.test.js   服务端自测（node:test，零依赖，22 例）
+├─ tests/ui.test.js       前端 UI 冒烟（起临时服务 + 无头 Chrome/Edge 走 CDP，7 例）
 └─ notes/                 笔记仓库（就是普通文件夹，可任意建子文件夹）
     ├─ assets/            粘贴 / 拖入的图片、视频、音频等附件
     ├─ .trash/            回收站
@@ -720,10 +724,45 @@ $$
 
 ## 测试
 
-零依赖，用 `node:test`，跑的是真实 HTTP 层和真实文件系统（临时目录，不碰你的笔记）：
+零依赖，两套都走 `node:test`：服务端跑真实 HTTP 层 + 真实文件系统（临时目录，不碰你的笔记），前端跑真实浏览器（临时服务 + 无头实例，同样不碰笔记）。
 
 ```bat
-node --test tests\server.test.js
+test.bat                              :: 两套一起跑
+node --test tests\server.test.js      :: 只跑服务端
+node --test tests\ui.test.js          :: 只跑前端
 ```
 
 当前 **22 例全通过**（约 0.9 秒）：`normalizeId` 越界与中文、`notePath` 不越界、附件引用收集与改名、`sniffAsset` 挡伪装可执行文件、改名 / 移动 / 分类改名时的双链同步（含 .history 不动）、`extractTags` 与预览摘要、zip 结构、`fs.watch` 文件名解析、SSE 推送、批量加标签的三类边界、`/api/reveal` 的越界与 `dryRun`、未链接提及的下标与代码块排除、孤立笔记分桶、两个新接口的返回结构。
+
+### 前端 UI 冒烟（`tests/ui.test.js`，7 例，约 18 秒）
+
+为什么要有：服务端测试永远抓不到"坐标差一行"这类问题——工具条压字那个 bug 就是这么漏过去的。做法是不引入 puppeteer，用 **Node 自带的 `WebSocket` 直接讲 CDP**：
+
+1. `mkdtemp` 建临时目录，塞两篇固定夹具笔记；
+2. `PORT=5288 NOTEBOOK_NOTES_DIR=<临时> NOTEBOOK_NO_OPEN=1` 起一份独立服务（**不碰你 `notes/`**）；
+3. 用系统自带的 Chrome/Edge 开 `--headless=new --remote-debugging-port=9288`，读 `/json/list` 拿页面的 `webSocketDebuggerUrl`；
+4. 连上去只发 `Runtime.evaluate`，在页面里断言，跑完杀进程、删临时目录。
+
+断言的 7 条不变量（都是历史上真出过问题的地方）：
+
+| 用例 | 断言什么 |
+| --- | --- |
+| 正文列 812px | 单栏面板下文字列 = 812±1，左右内边距对称 |
+| 工具条不压选区 | 单栏与分屏两种模式各测一次；分屏没有侧边空白，必须退化成 above / below |
+| Tab 缩进可撤销 | 合成 `Tab` 键 → 插入了空格 → `execCommand('undo')` 能整步退回 |
+| 斜杠菜单 ↑ | 输入 `/` 弹出 → `↑` 从首项绕到末项 → class 与滚动位置都在可视区 |
+| 未捕获异常 | `setTimeout` 里 throw → `__nbErrors` 有记录 → 弹出错误 toast |
+| Promise 拒绝 | `Promise.reject` → `__nbErrors` 里 `kind === 'reject'` |
+
+机器上没有 Chrome / Edge 时整组自动 `skip`，不会把测试跑红。
+
+**已验证这套测试是有效的**：临时把 `updateFmtBar` 改回旧公式 `selBottom - h - 6`，「工具条不压选区」立刻变红（其余 6 条仍绿），改回来即恢复全绿。
+
+## 全局错误兜底
+
+`01-core.js` 末尾挂了 `error` 与 `unhandledrejection` 两个监听：
+
+- 未捕获异常、未处理的 Promise 拒绝 → 记进 `window.__nbErrors`（最多留 50 条，带 `kind` / `message` / `stack` / `at`），控制台同时打 `[NoteBook:error]` 带完整堆栈；
+- 节流（3 秒一次）弹一次红色 toast，提示前 50 个字，不再出现"预览突然不刷新却毫无提示"；
+- 图片 / iframe 加载失败这类 **resource** 错误只记账不打扰——预览里补图本来就常见，不该每次都弹。
+- 调试时在控制台敲 `__nbErrors` 就能看到这次会话所有前端异常。

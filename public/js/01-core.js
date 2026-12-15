@@ -287,3 +287,53 @@ function linksTail(res) {
   const n = Number(res && res.links) || 0;
   return n > 0 ? `，同步 ${n} 处双链` : '';
 }
+
+/* ================================================================
+ *  全局错误兜底
+ *  以前没有任何监听：KaTeX / Mermaid / PDF.js / 某个面板里抛一次未捕获异常，
+ *  预览就静默停在那不再重绘，界面上一点提示都没有，只能开控制台才发现。
+ *  这里把 error / unhandledrejection 都收进 __nbErrors 数组（供控制台和
+ *  tests/ui.test.js 断言），并且节流地弹一次 toast。
+ * ================================================================ */
+
+const NB_ERRORS = [];
+let nbErrorToastAt = 0;
+
+function nbRecordError(kind, payload, extra) {
+  try {
+    const msg = (payload && payload.message) ? String(payload.message)
+      : String(payload === undefined ? '未定义' : payload);
+    const entry = {
+      kind,
+      message: msg.slice(0, 300),
+      stack: payload && payload.stack ? String(payload.stack).slice(0, 800) : '',
+      at: Date.now(),
+    };
+    if (extra) entry.where = extra;
+    NB_ERRORS.push(entry);
+    if (NB_ERRORS.length > 50) NB_ERRORS.shift();
+    // 资源加载失败（图片 / iframe 挂掉）只记账、不打扰：预览里补图很常见
+    if (kind === 'resource') return;
+    console.error(`[NoteBook:${kind}]`, payload);
+    if (typeof toast === 'function' && Date.now() - nbErrorToastAt > 3000) {
+      nbErrorToastAt = Date.now();
+      toast(`${kind === 'reject' ? '有异步任务失败' : '界面出了个错'}：${msg.slice(0, 50)}`, true);
+    }
+  } catch {
+    /* 兜底本身绝不能再抛 */
+  }
+}
+
+window.__nbErrors = NB_ERRORS;
+window.addEventListener('error', (event) => {
+  // 元素加载失败也走 error 事件，此时 event.error 为空、event.target 是那个标签
+  const tag = event.target;
+  if (tag && tag !== window && tag.tagName) {
+    nbRecordError('resource', `资源加载失败：${tag.tagName.toLowerCase()}${tag.src ? ` ${String(tag.src).slice(-60)}` : ''}`);
+    return;
+  }
+  nbRecordError('error', event.error || event.message);
+});
+window.addEventListener('unhandledrejection', (event) => {
+  nbRecordError('reject', event.reason);
+});
