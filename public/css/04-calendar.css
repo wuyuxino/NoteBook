@@ -406,6 +406,8 @@
 .markdown-body img {
   display: inline-block;
   max-width: 100%;
+  /* 带 width/height 属性的图片按比例缩放，不然会给「压扁」 */
+  height: auto;
   margin: 4px 0;
   border-radius: var(--r-md);
   vertical-align: middle;

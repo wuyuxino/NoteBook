@@ -22,18 +22,23 @@
 .status-right { display: flex; align-items: center; gap: 8px; }
 .status-right .dot { opacity: .5; }
 
-/* 今日写作进度：一小条进度 + 数字，双击可改目标 */
-.today-goal { display: inline-flex; align-items: center; gap: 6px; cursor: default; }
+/* 今日写作进度：平时压成一小段进度条，悬停才展开数字（四段合成一段不再挤） */
+.today-goal { display: inline-flex; align-items: center; gap: 5px; cursor: default; transition: gap .16s; }
 .today-goal .tg-track {
-  width: 46px; height: 5px; border-radius: 3px;
+  width: 20px; height: 5px; border-radius: 3px;
   background: var(--border-soft); overflow: hidden; display: inline-block;
+  transition: width .18s ease;
+  vertical-align: middle;
 }
 .today-goal .tg-track i {
   display: block; height: 100%; width: 0;
   background: var(--accent); border-radius: 3px;
   transition: width .25s ease;
 }
-.today-goal .tg-text { font-variant-numeric: tabular-nums; }
+.today-goal .tg-text { font-variant-numeric: tabular-nums; display: none; }
+.today-goal:hover { gap: 6px; }
+.today-goal:hover .tg-track { width: 46px; }
+.today-goal:hover .tg-text { display: inline; }
 .today-goal.done .tg-track i { background: #6bbf8a; }
 .today-goal.done .tg-text { color: #6bbf8a; }
 
@@ -1034,4 +1039,56 @@
   white-space: nowrap;
   font-size: 11.5px;
   color: var(--text-faint);
+}
+
+/* ===== 斜杠菜单：分组多列，一屏铺完不滚动 ===== */
+.ac-pop.slash-cols {
+  min-width: 0;
+  max-width: none;
+  max-height: none;
+  overflow: visible;
+  width: min(880px, calc(100vw - 24px));
+  padding: 6px;
+}
+.ac-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
+  gap: 2px 4px;
+  align-items: start;
+}
+.ac-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0 2px;
+}
+.ac-col + .ac-col {
+  border-left: 1px solid var(--border-soft);
+  padding-left: 6px;
+}
+.ac-col-head {
+  padding: 4px 8px 3px;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+  user-select: none;
+}
+.slash-cols .ac-row {
+  padding: 4px 8px;
+  font-size: 12.5px;
+  gap: 6px;
+}
+.ac-hint {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  opacity: 0.85;
+}
+.ac-row.active .ac-hint { color: var(--text-dim); }
+/* 窄窗（分屏）只留 3 列，别再挤成一行 */
+@media (max-width: 900px) {
+  .ac-pop.slash-cols { width: calc(100vw - 24px); }
+  .ac-cols { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 }

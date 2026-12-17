@@ -96,6 +96,15 @@ body.resizing * { cursor: col-resize !important; }
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+  /* 收起态最多两行（24×2 + 5 = 53），再多就交给「＋N」/「收起」；
+     展开态限高 40vh 并自己滚，不会把笔记列表挤没 */
+  max-height: 54px;
+  overflow: hidden;
+}
+.tag-panel.expanded .tag-list {
+  max-height: 40vh;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .tag-chip {
@@ -123,6 +132,15 @@ body.resizing * { cursor: col-resize !important; }
   color: var(--text-faint);
 }
 .tag-chip.active .tag-chip-count { color: var(--accent); opacity: .8; }
+
+/* 「＋N / 收起」：虚线胶囊，接在标签行末尾 */
+.tag-chip.tag-more {
+  border-style: dashed;
+  color: var(--accent);
+  font-size: 11.5px;
+  padding: 0 8px;
+}
+.tag-chip.tag-more:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 
 .note-item-tags {
   display: flex;
@@ -242,6 +260,8 @@ body.resizing * { cursor: col-resize !important; }
 }
 .icon-btn:hover { background: var(--bg-hover); color: var(--text); }
 .icon-btn.danger:hover { color: var(--danger); }
+/* SVG 里同样的位置可能放多个图标，靠 hidden 特性切（svg 没有反射 hidden 属性，JS 里别用 .hidden） */
+.icon-btn svg[hidden] { display: none !important; }
 
 .primary-btn {
   margin-top: 22px;
@@ -354,13 +374,14 @@ kbd {
   min-width: 120px;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 5px;
 }
 
 #note-name {
-  flex: 1 1 0;
-  min-width: 60px;
-  width: auto;
+  flex: 0 0 auto;
+  width: 60px;          /* 实际宽度由 fitNoteTitle() 按内容量出来 */
+  min-width: 54px;
+  max-width: 100%;
   padding: 5px 4px;
   border: 1px solid transparent;
   border-radius: var(--r-md);
@@ -370,13 +391,18 @@ kbd {
   outline: none;
   transition: background .12s, border-color .12s;
 }
+#note-name:not(:focus) { text-overflow: ellipsis; }
 #note-name:hover { background: var(--bg-hover); }
 #note-name:focus { background: var(--bg-input); border-color: var(--accent); }
 
 .title-extension {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-faint);
   flex: 0 0 auto;
+  margin-left: 1px;
+  letter-spacing: .02em;
+  user-select: none;
+  cursor: default;
 }
 
 .toolbar-actions {

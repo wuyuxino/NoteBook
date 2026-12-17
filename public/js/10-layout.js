@@ -123,21 +123,50 @@ insertGroupEl?.addEventListener('scroll', syncInsertScrollHint, { passive: true 
 
 const THEME_ORDER = ['dark', 'light', 'paper'];
 
+const THEME_LABEL = { dark: '深色', light: '浅色', paper: '暖纸' };
+
 function nextTheme() {
   const cur = document.documentElement.dataset.theme || 'dark';
   const i = THEME_ORDER.indexOf(cur);
   return THEME_ORDER[(i + 1) % THEME_ORDER.length];
 }
 
+/** 主题按钮用 title + data-theme 驱动三个图标显隐（图标在 CSS 里切，别用 svg.hidden） */
+function syncThemeButton() {
+  const btn = el.btnTheme;
+  if (!btn) return;
+  const cur = document.documentElement.dataset.theme || 'dark';
+  btn.dataset.theme = cur;
+  btn.title = `主题：${THEME_LABEL[cur] || cur}（点一下切到${THEME_LABEL[nextTheme()]}）`;
+  btn.setAttribute('aria-label', btn.title);
+}
+
 function applyTheme(theme) {
   const safe = THEME_ORDER.includes(theme) ? theme : 'dark';
   document.documentElement.dataset.theme = safe;
   localStorage.setItem(LS.theme, safe);
+  syncThemeButton();
   // 流程图是用主题色画成 SVG 的，换主题要重画一次
   if (state.currentId) {
     window.mermaidReady = false;
     renderPreview(true);   // 换主题：整篇重画，旧的 SVG 节点不能复用
   }
+}
+
+/* ---------- 紧凑列表：行高压到约 34px，日期/字数收进 title 悬停 ---------- */
+
+const LS_COMPACT = 'nb_compact';
+
+function applyCompact(on) {
+  const on2 = !!on;
+  document.body.classList.toggle('compact-list', on2);
+  localStorage.setItem(LS_COMPACT, on2 ? '1' : '0');
+  if (el.btnCompact) {
+    el.btnCompact.classList.toggle('on', on2);
+    el.btnCompact.setAttribute('aria-pressed', on2 ? 'true' : 'false');
+    el.btnCompact.title = on2 ? '紧凑列表：已开启（再点恢复舒适行高）' : '紧凑列表：行高更小，日期和字数收进悬停提示';
+  }
+  renderList();
 }
 
 function applyMode(mode) {
@@ -390,6 +419,7 @@ function bindSplitScrollSync() {
 
 async function init() {
   applyTheme(localStorage.getItem(LS.theme) || 'dark');
+  applyCompact(localStorage.getItem(LS_COMPACT) === '1');
   applyMode(localStorage.getItem(LS.mode) || 'split');
   bindSplitScrollSync();
   bindTodayGoal();

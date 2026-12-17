@@ -467,3 +467,254 @@ test('GET /api/notes/orphans 与 /api/backlinks.mentions 都通', async () => {
     await new Promise((r) => server.close(r));
   }
 });
+
+/* ------------------------------------------------------------------ *
+ *  附件图片尺寸（预览 <img> 的 width/height 来源）
+ * ------------------------------------------------------------------ */
+
+/** 造一个只有文件头、没有像素数据的假 PNG：签名 + IHDR（我们只读宽高） */
+function fakePng(w, h) {
+  const buf = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'ascii');
+  buf.writeUInt32BE(w, 16);
+  buf.writeUInt32BE(h, 20);
+  return buf;
+}
+
+test('imageDimsFromBuffer 认得 PNG / GIF / WebP 的宽高', () => {
+  assert.deepStrictEqual(srv.imageDimsFromBuffer(fakePng(320, 240)), { w: 320, h: 240 });
+
+  const gif = Buffer.alloc(20);
+  gif.write('GIF89a', 0, 'ascii');
+  gif.writeUInt16LE(64, 6);
+  gif.writeUInt16LE(32, 8);
+  assert.deepStrictEqual(srv.imageDimsFromBuffer(gif), { w: 64, h: 32 });
+
+  // VP8X：24 位小端存「宽-1 / 高-1」
+  const webp = Buffer.alloc(40);
+  webp.write('RIFF', 0, 'ascii');
+  webp.write('WEBP', 8, 'ascii');
+  webp.write('VP8X', 12, 'ascii');
+  webp.writeUIntLE(799, 24, 3);
+  webp.writeUIntLE(599, 27, 3);
+  assert.deepStrictEqual(srv.imageDimsFromBuffer(webp), { w: 800, h: 600 });
+
+  assert.strictEqual(srv.imageDimsFromBuffer(Buffer.from('not an image at all!')), null);
+});
+
+test('imageDimsFromSvg 认 width/height，也认 viewBox', () => {
+  assert.deepStrictEqual(srv.imageDimsFromSvg('<svg width="120" height="60"></svg>'), { w: 120, h: 60 });
+  assert.deepStrictEqual(srv.imageDimsFromSvg('<svg viewBox="0 0 300 150"></svg>'), { w: 300, h: 150 });
+  assert.strictEqual(srv.imageDimsFromSvg('<svg></svg>'), null);
+});
+
+test('/api/assets/meta 返回 assets 里图片的真实尺寸', async () => {
+  const assetsDir = path.join(NOTES, 'assets');
+  fs.mkdirSync(assetsDir, { recursive: true });
+  fs.writeFileSync(path.join(assetsDir, '尺寸测试.png'), fakePng(320, 240));
+  fs.writeFileSync(path.join(assetsDir, '尺寸测试.svg'), '<svg viewBox="0 0 300 150"></svg>');
+  fs.writeFileSync(path.join(assetsDir, '尺寸测试.txt'), 'hello');
+
+  const server = srv.httpServer.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const { port } = server.address();
+  try {
+    const meta = await new Promise((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port, path: '/api/assets/meta' }, (res) => {
+        let buf = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => { buf += c; });
+        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(buf) }));
+      }).on('error', reject);
+    });
+    assert.strictEqual(meta.status, 200);
+    assert.deepStrictEqual(meta.body['尺寸测试.png'], [320, 240]);
+    assert.deepStrictEqual(meta.body['尺寸测试.svg'], [300, 150]);
+    assert.ok(!('尺寸测试.txt' in meta.body), '非图片不该出现在尺寸表里');
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+/* ------------------------------------------------------------------ *
+ *  历史版本：全库 LRU 上限
+ * ------------------------------------------------------------------ */
+
+test('pruneHistoryGlobal 未超上限不动版本，超上限按最老优先删', async () => {
+  const hdir = path.join(NOTES, '.history', '历史上限测试');
+  fs.mkdirSync(hdir, { recursive: true });
+  for (let i = 1; i <= 5; i += 1) {
+    const full = path.join(hdir, `v${i}.md`);
+    fs.writeFileSync(full, `第 ${i} 版`, 'utf8');
+    // 明确拉开 mtime，保证「最老先删」的判定稳定（只靠写入顺序不可靠）
+    const t = new Date(Date.now() - (10 - i) * 60000);
+    fs.utimesSync(full, t, t);
+  }
+
+  const keep = await srv.pruneHistoryGlobal({ force: true, maxFiles: 100000, maxBytes: 10 * 1024 * 1024 * 1024 });
+  assert.strictEqual(keep.removed, 0, '没超上限不该删任何版本');
+  assert.strictEqual(fs.readdirSync(hdir).length, 5);
+
+  // 上限按「全库总文件数」算，所以先量出当前总数，再只压掉两个槽位。
+  // 上面这 5 个版本故意做成最老的（mtime 往前推了 5~9 分钟），LRU 一定先删它们。
+  const trimmed = await srv.pruneHistoryGlobal({ force: true, maxFiles: keep.files - 2, maxBytes: 10 * 1024 * 1024 * 1024 });
+  assert.strictEqual(trimmed.removed, 2, `应删掉 2 个最老的版本，实际 ${trimmed.removed}`);
+  const left = fs.readdirSync(hdir).sort();
+  assert.deepStrictEqual(left, ['v3.md', 'v4.md', 'v5.md'], '最老的两版应被删掉，其余原样留着');
+
+  fs.rmSync(hdir, { recursive: true, force: true });
+});
+
+/* ------------------------------------------------------------------ *
+ *  搜索语法：tag: / path: / title: / before: / after: / "短语" / -排除
+ * ------------------------------------------------------------------ */
+
+test('parseSearchQuery 拆分自由词、短语、过滤项与排除项', () => {
+  const p = srv.parseSearchQuery('云台 tag:工作/项目 -tag:日记 path:智慧 "精确 短语" -排除词 before:2026-12');
+  assert.deepStrictEqual(p.text, ['云台']);
+  assert.deepStrictEqual(p.tags, ['工作/项目']);
+  assert.deepStrictEqual(p.negTags, ['日记']);
+  assert.deepStrictEqual(p.paths, ['智慧']);
+  assert.deepStrictEqual(p.phrases, ['精确 短语']);
+  assert.deepStrictEqual(p.negText, ['排除词']);
+  assert.strictEqual(p.before, new Date(2026, 11, 1).getTime());
+  assert.strictEqual(p.after, null);
+  // 大写键名与 in: 别名
+  const q = srv.parseSearchQuery('IN:分类 TAG:读书');
+  assert.deepStrictEqual(q.paths, ['分类']);
+  assert.deepStrictEqual(q.tags, ['读书']);
+});
+
+test('parseTimeBoundary 按年 / 月 / 日取边界', () => {
+  assert.strictEqual(srv.parseTimeBoundary('2026', false), new Date(2026, 0, 1).getTime());
+  assert.strictEqual(srv.parseTimeBoundary('2026-12', false), new Date(2026, 11, 1).getTime());
+  assert.strictEqual(srv.parseTimeBoundary('2026-12-16', false), new Date(2026, 11, 16).getTime());
+  assert.strictEqual(srv.parseTimeBoundary('2026-12', true), new Date(2027, 0, 1).getTime());
+  assert.strictEqual(srv.parseTimeBoundary('2026-12-16', true), new Date(2026, 11, 17).getTime());
+  assert.strictEqual(srv.parseTimeBoundary('13月', false), null);
+});
+
+test('searchNotes 支持标签 / 路径 / 时间 / 短语 / 排除', async () => {
+  write('搜索甲', '# 搜索甲\n\n云台跟随速度 hello world #工作/项目\n');
+  write('搜索乙', '# 搜索乙\n\n云台跟随速度 hello  world #日记\n');
+  write('搜索丙', '# 搜索丙\n\n完全无关的内容\n');
+  write('测试分类/深层笔记丁', '# 深层笔记丁\n\n云台跟随速度\n');
+
+  // 结果排序受 hits / mtime 影响，断言一律按名字排序后再比
+  const ids = async (q) => (await srv.searchNotes(q)).items.map((n) => n.id).sort();
+
+  // 自由词多词 AND
+  const all = await ids('云台 跟随');
+  assert.ok(all.includes('搜索甲') && all.includes('搜索乙') && all.includes('测试分类/深层笔记丁'));
+  assert.ok(!all.includes('搜索丙'));
+
+  // 标签：分层标签也能被上层命中；-tag 排除
+  assert.deepStrictEqual(await ids('云台 tag:工作'), ['搜索甲']);
+  assert.deepStrictEqual(await ids('云台 -tag:日记'), ['搜索甲', '测试分类/深层笔记丁']);
+
+  // 路径过滤 + 纯过滤查询（没有自由词，片段取正文首行）
+  assert.deepStrictEqual(await ids('path:测试分类'), ['测试分类/深层笔记丁']);
+  const onlyTag = await srv.searchNotes('tag:工作/项目');
+  assert.deepStrictEqual(onlyTag.items.map((n) => n.id), ['搜索甲']);
+  assert.strictEqual(onlyTag.items[0].hits, 1);
+  assert.ok(onlyTag.items[0].snippet.length > 0);
+
+  // 短语：整串匹配（两个空格的不算）
+  assert.deepStrictEqual(await ids('"hello world"'), ['搜索甲']);
+  assert.deepStrictEqual(await ids('"hello  world"'), ['搜索乙']);
+
+  // 排除词
+  assert.deepStrictEqual(await ids('云台 -速度'), []);
+  assert.deepStrictEqual(await ids('云台 -工作'), ['搜索乙', '测试分类/深层笔记丁']);
+
+  // 时间：把「搜索乙」改成 2020 年的旧文件，before / after 应把它切开
+  const old = new Date(2020, 0, 2, 3, 4, 5);
+  fs.utimesSync(path.join(NOTES, '搜索乙.md'), old, old);
+  assert.deepStrictEqual(await ids('云台 before:2021'), ['搜索乙']);
+  assert.deepStrictEqual(await ids('云台 after:2021'), ['搜索甲', '测试分类/深层笔记丁']);
+  assert.deepStrictEqual(await ids('云台 date:2020-01'), ['搜索乙']);
+  assert.deepStrictEqual(await ids('云台 date:2026-12'), await ids('云台 after:2021'));
+
+  // 返回体带 parsed，供前端画条件标签
+  const res = await srv.searchNotes('云台 tag:工作');
+  assert.deepStrictEqual(res.parsed.tags, ['工作']);
+  assert.deepStrictEqual(res.parsed.terms, ['云台']);
+});
+
+/* ------------------------------------------------------------------ *
+ *  搜索语法（第二批）：has:image / todo:open|done / link:名字 / orphan:
+ * ------------------------------------------------------------------ */
+
+test('parseSearchQuery 认 has / todo / link / orphan 四个新键', () => {
+  const p = srv.parseSearchQuery('has:image todo:open link:跟球 orphan:');
+  assert.strictEqual(p.hasImage, true);
+  assert.strictEqual(p.todo, 'open');
+  assert.deepStrictEqual(p.links, ['跟球']);
+  assert.strictEqual(p.orphan, true);
+  // 冒号后面留空：orphan 当 true，其余键忽略（不报错、也不当成自由词）
+  const q = srv.parseSearchQuery('orphan: has: todo: link:');
+  assert.strictEqual(q.orphan, true);
+  assert.strictEqual(q.hasImage, false);
+  assert.strictEqual(q.todo, '');
+  assert.deepStrictEqual(q.links, []);
+  assert.deepStrictEqual(q.text, []);
+  // 别名与中文
+  assert.strictEqual(srv.parseSearchQuery('todo:done').todo, 'done');
+  assert.strictEqual(srv.parseSearchQuery('todo:未完成').todo, 'open');
+  assert.strictEqual(srv.parseSearchQuery('has:图片').hasImage, true);
+  // -orphan: 表示反过来（只要有出链的）
+  assert.strictEqual(srv.parseSearchQuery('-orphan:').orphan, false);
+});
+
+test('wikiTarget 把 [[笔记#小节]] 的锚点摘掉', () => {
+  assert.strictEqual(srv.wikiTarget('跟球速度#第三节'), '跟球速度');
+  assert.strictEqual(srv.wikiTarget('智慧转播/跟球速度#a b'), '智慧转播/跟球速度');
+  assert.strictEqual(srv.wikiTarget('#本篇内标题'), '');
+  assert.strictEqual(srv.wikiTarget('  纯笔记名  '), '纯笔记名');
+});
+
+test('searchNotes 支持 has:image / todo / link / orphan', async () => {
+  // 放进独立分类，免得被前面测试留在临时目录里的笔记干扰（`path:` 再兜一层）
+  write('过滤库/甲', '# 过滤甲\n\n有图：![示意图](assets/a.png)\n\n- [ ] 还没做\n');
+  write('过滤库/乙', '# 过滤乙\n\n- [x] 做完了\n- [x] 也做完了\n\n链接到 [[过滤库/甲#有图]]\n');
+  write('过滤库/丙', '# 过滤丙\n\n干净的段落，没有图也没有清单，也没链接\n');
+  write('过滤库/丁', '# 过滤丁\n\n- [ ] 待办一半 [[过滤库/丙]]\n![x](assets/b.png)\n');
+
+  const ids = async (q) => (await srv.searchNotes(`path:过滤库 ${q}`)).items.map((n) => n.id).sort();
+
+  assert.deepStrictEqual(await ids('has:image'), ['过滤库/丁', '过滤库/甲']);
+  assert.deepStrictEqual(await ids('todo:open'), ['过滤库/丁', '过滤库/甲']);
+  assert.deepStrictEqual(await ids('todo:done'), ['过滤库/乙']);
+  assert.deepStrictEqual(await ids('todo:any'), ['过滤库/丁', '过滤库/乙', '过滤库/甲']);
+  // link: 认锚点（过滤乙 里写的是 [[过滤库/甲#有图]]）
+  assert.deepStrictEqual(await ids('link:过滤库/甲'), ['过滤库/乙']);
+  assert.deepStrictEqual(await ids('link:过滤库'), ['过滤库/丁', '过滤库/乙']);
+  // orphan: 没有任何出链的
+  assert.deepStrictEqual(await ids('orphan:'), ['过滤库/丙', '过滤库/甲']);
+  // 和自由词混用
+  assert.deepStrictEqual(await ids('有图 has:image'), ['过滤库/甲']);
+  // 围栏代码块里的 [[ ]] 不算出链
+  write('过滤库/戊', '# 过滤戊\n\n```\n[[过滤库/甲]]\n```\n');
+  assert.ok((await ids('orphan:')).includes('过滤库/戊'));
+
+  const res = await srv.searchNotes('has:image path:过滤库');
+  assert.strictEqual(res.parsed.hasImage, true);
+});
+
+test('反向链接：[[目标#小节]] 也算引用到目标', async () => {
+  write('引用方', '# 引用方\n\n见 [[被引用#第二节]]\n');
+  write('被引用', '# 被引用\n\n## 第二节\n\n正文\n');
+  const back = await srv.scanBacklinks('被引用');
+  assert.ok(back.items.some((it) => it.id === '引用方'), '带锚点的双链应计入反向链接');
+});
+
+test('改名同步双链：[[老名#小节]] 保留锚点', async () => {
+  write('甲笔记', '# 甲笔记\n\n见 [[乙笔记#第三节]] 和 [[乙笔记]]\n');
+  write('乙笔记', '# 乙笔记\n\n## 第三节\n');
+  await srv.applyWikiRules([['乙笔记', '丙笔记']]);
+  const text = readFile('甲笔记');
+  assert.ok(text.includes('[[丙笔记#第三节]]'), `锚点应保留，实际：${text}`);
+  assert.ok(text.includes('[[丙笔记]]'));
+});

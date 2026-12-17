@@ -479,6 +479,28 @@
 }
 .search-head-act:hover { color: var(--text); text-decoration: underline; }
 .search-row-hint { color: var(--text-faint); font-size: 10.5px; }
+
+/* 搜索语法生效时顶部那排条件标签：tag:工作 / path:分类 / −排除词 */
+.search-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 8px 6px;
+}
+.search-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  line-height: 1.7;
+  white-space: nowrap;
+}
+.search-chip.neg {
+  background: var(--bg-hover);
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
 /* 「最近搜索」那一行要一直横排：窄面板下 .search-head 会变成竖排，标题和「清空」会被挤成两行。
    这里用两个类叠起来压过文件末尾媒体查询里的 .search-head { flex-direction: column }。 */
 .search-head.search-head-hist { flex-direction: row; align-items: center; justify-content: space-between; }
@@ -505,6 +527,43 @@
 }
 .search-row-head b { font-weight: 600; }
 .search-row-hits { color: var(--accent); font-size: 11px; }
+
+/* 搜索语法速查（搜索框聚焦、还没输入时铺在面板底部）：点一下把 key 插进输入框 */
+.search-head.search-head-syn { flex-direction: row; align-items: center; justify-content: space-between; }
+.search-head-hint { font-size: 10.5px; color: var(--text-faint); font-weight: 400; }
+.search-syn {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 8px 8px;
+}
+.search-syn-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px 2px 5px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.6;
+  cursor: pointer;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.search-syn-item code {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 0 4px;
+  border-radius: var(--r-sm);
+}
+.search-syn-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+  color: var(--text);
+}
 .search-row-path {
   display: block;
   margin-top: 1px;

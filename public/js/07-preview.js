@@ -266,16 +266,78 @@ function toggleHtmlRun(target) {
   return true;
 }
 
-el.preview.addEventListener('click', (event) => {
+/** 预览真正滚动的是外层 pane（#preview 本身 overflow: visible），往上找第一个能滚的祖先 */
+function previewScroller() {
+  let node = el.preview.parentElement;
+  while (node && node !== document.body) {
+    const oy = getComputedStyle(node).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && node.scrollHeight > node.clientHeight + 4) return node;
+    node = node.parentElement;
+  }
+  return null;
+}
+
+/** 预览里按标题文字找位置并滚过去（`[[笔记#小节]]` 用）。命中返回 true。 */
+function scrollToPreviewHeading(text) {
+  const want = String(text || '').replace(/\s+/g, '').toLowerCase();
+  if (!want) return false;
+  const heads = Array.from(el.preview.querySelectorAll('h1,h2,h3,h4,h5,h6'));
+  const norm = (h) => (h.textContent || '').replace(/\s+/g, '').toLowerCase();
+  let hit = heads.find((h) => norm(h) === want);
+  if (!hit) hit = heads.find((h) => norm(h).indexOf(want) >= 0);   // 允许写成标题的一部分
+  if (!hit) return false;
+
+  // 不能只用 scrollIntoView：真正滚的是外层 pane，#preview 自身 overflow 是 visible，
+  // 实测在这种情况下 scrollIntoView 一动也不动。
+  // 刚切过来的那一两帧内容还没撑开（scrollHeight 还等于 clientHeight），
+  // 所以先直接定位，再隔 120ms 复核一次位置，偏了再修正——最多三遍，收敛即停。
+  let done = false;
+  const settle = () => {
+    if (done) return;
+    const scroller = previewScroller();
+    if (!scroller) return;                                      // 内容还没撑开，交给重试
+    const rel = hit.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    if (Math.abs(rel - 12) <= 24) { done = true; return; }       // 已经在顶部 12px 附近
+    const want = Math.max(0, rel + scroller.scrollTop - 12);
+    scroller.scrollTop = want;
+    // 内容不够长时会被最大滚动量截住（此时标题已经在视口内），也算到位，别再反复拽
+    if (Math.abs(scroller.scrollTop - want) > 2) done = true;
+  };
+  // 刚切过来的那一两帧内容还没撑开，先立即定位，再补两次；一旦到位就停，
+  // 避免之后用户自己滚动时又被拽回标题。
+  settle();
+  setTimeout(settle, 120);
+  setTimeout(settle, 320);
+
+  hit.classList.add('nb-anchor-hit');
+  setTimeout(() => hit.classList.remove('nb-anchor-hit'), 1600);
+  return true;
+}
+
+el.preview.addEventListener('click', async (event) => {
   /* pointerdown 里已经处理过切换，这次 click 不用再管 */
   if (suppressPreviewClick) { suppressPreviewClick = false; return; }
   const wiki = event.target.closest('.wiki-link');
   if (wiki) {
     event.preventDefault();
-    const name = wiki.dataset.note;
+    const name = wiki.dataset.note || '';
+    const anchor = wiki.dataset.anchor || '';
+    // [[#小节]]：不换笔记，只在本篇里滚到那个标题
+    if (!name) {
+      if (!scrollToPreviewHeading(anchor)) toast(`这篇里没有标题「${anchor}」`, true);
+      return;
+    }
     const target = resolveNoteId(name);
-    if (target) openNote(target);
-    else createNamedNote(name);
+    if (!target) { createNamedNote(name); return; }
+    await openNote(target);
+    if (anchor) {
+      // 标题可能在懒加载的图 / 表格后面还没量好位置，下一帧再滚一次
+      if (!scrollToPreviewHeading(anchor)) {
+        requestAnimationFrame(() => {
+          if (!scrollToPreviewHeading(anchor)) toast(`「${noteBase(target)}」里没有标题「${anchor}」`, true);
+        });
+      }
+    }
     return;
   }
 

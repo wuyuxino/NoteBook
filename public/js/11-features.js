@@ -16,6 +16,49 @@ let searchInFlightQuery = '';  // 在途请求对应的搜索词，词变了不�
 
 let searchHistOpen = false;
 
+/* ---------- 搜索语法（与 server.js 的 parseSearchQuery 同口径） ----------
+ * tag:工作  path:分类  title:笔记名  before:2026-12  after:2026-01
+ * date:2026-12  has:image  todo:open|done  link:笔记名  orphan:  "精确短语"  -排除词
+ * 前端这份只干两件事：挑出该高亮的自由词、把生效的过滤条件显示成小标签。
+ */
+const SEARCH_SYNTAX_KEYS = new Set(['tag', 'path', 'in', 'title', 'before', 'after', 'date', 'has', 'todo', 'link', 'orphan']);
+
+function parseSearchInput(raw) {
+  const terms = [];      // 需要高亮的自由词（不含过滤项）
+  const chips = [];      // 面板顶部展示的生效条件
+  const src = String(raw || '').trim();
+  const re = /"([^"]*)"|(\S+)/g;
+  let m;
+  while ((m = re.exec(src))) {
+    if (m[1] != null) {
+      const p = m[1].trim();
+      if (p) { terms.push(p.toLowerCase()); chips.push({ kind: 'phrase', text: `“${p}”`, neg: false }); }
+      continue;
+    }
+    let word = m[2];
+    let neg = false;
+    if (word.length > 1 && word.startsWith('-')) { neg = true; word = word.slice(1); }
+    const kv = /^([A-Za-z]+):(.*)$/.exec(word);
+    const key = kv ? kv[1].toLowerCase() : '';
+    if (kv && SEARCH_SYNTAX_KEYS.has(key)) {
+      // orphan: 后面可以什么都不写，标签就显示成 `orphan:` 本身
+      chips.push({ kind: key, text: kv[2] ? `${key}:${kv[2]}` : `${key}:`, neg });
+      continue;
+    }
+    if (neg) { chips.push({ kind: 'neg', text: `−${word}`, neg: true }); continue; }
+    terms.push(word.toLowerCase());
+  }
+  return { terms, chips };
+}
+
+/** 面板顶部：把生效的过滤条件画成一排小标签（纯自由词查询不显示） */
+function renderSearchChips(chips) {
+  const visible = chips.filter((c) => c.kind !== 'text');
+  if (!visible.length) return '';
+  return '<div class="search-chips">' + visible.map((c) => `<span class="search-chip${c.neg ? ' neg' : ''}">`
+    + `${escapeHtml(c.text)}</span>`).join('') + '</div>';
+}
+
 function closeSearchPanel() {
   if (!el.searchPanel) return;
   el.searchPanel.hidden = true;
@@ -52,22 +95,67 @@ function rememberSearch(query) {
   saveSearchHistory(list.slice(0, SEARCH_HISTORY_MAX));
 }
 
+/* 搜索语法速查：以前全塞在 placeholder 里（88 个字，框内只有 237px，尾部直接被截掉），
+ * 现在改成聚焦时才铺出来的小面板，点一下就插进输入框 */
+const SEARCH_SYNTAX_HINTS = [
+  ['tag:', '标签'],
+  ['path:', '分类'],
+  ['title:', '标题'],
+  ['before:', '早于'],
+  ['after:', '晚于'],
+  ['has:image', '有图'],
+  ['todo:open', '未完成'],
+  ['link:', '链接到'],
+  ['orphan:', '孤立'],
+  ['"', '短语'],
+  ['-', '排除'],
+];
+
+function searchSyntaxHtml() {
+  return '<div class="search-head search-head-syn"><span>搜索语法</span>'
+    + '<span class="search-head-hint">点一下插进输入框</span></div>'
+    + '<div class="search-syn">'
+    + SEARCH_SYNTAX_HINTS.map(([k, label]) => '<button type="button" class="search-syn-item"'
+      + ` data-syn="${escapeHtml(k)}"><code>${escapeHtml(k)}</code>${label}</button>`).join('')
+    + '</div>';
+}
+
 function renderSearchHistory() {
   if (!el.searchPanel) return false;
   const list = loadSearchHistory();
-  if (!list.length) return false;
-  el.searchPanel.innerHTML = '<div class="search-head search-head-hist"><span>最近搜索</span>'
-    + '<button type="button" class="search-head-act" data-act="clear">清空</button></div>'
-    + list.map((q, i) => `<button type="button" class="search-row" data-hist="${i}">`
-      + `<span class="search-row-head"><b>${escapeHtml(q)}</b>`
-      + '<span class="search-row-hint">最近</span></span>'
-      + '</button>').join('');
+  // 没有历史时只有「正在用搜索框」才铺语法速查，免得清空输入就弹一块东西出来
+  const focused = document.activeElement === el.search;
+  if (!list.length && !focused) return false;
+  const hist = list.length
+    ? '<div class="search-head search-head-hist"><span>最近搜索</span>'
+      + '<button type="button" class="search-head-act" data-act="clear">清空</button></div>'
+      + list.map((q, i) => `<button type="button" class="search-row" data-hist="${i}">`
+        + `<span class="search-row-head"><b>${escapeHtml(q)}</b>`
+        + '<span class="search-row-hint">最近</span></span>'
+        + '</button>').join('')
+    : '';
+  el.searchPanel.innerHTML = hist + searchSyntaxHtml();
   el.searchPanel.hidden = false;
-  searchHistOpen = true;
+  searchHistOpen = list.length > 0;
   return true;
 }
 
 el.searchPanel.addEventListener('click', (event) => {
+  const syn = event.target.closest('[data-syn]');
+  if (syn) {
+    event.preventDefault();
+    const text = syn.dataset.syn || '';
+    const q = el.search.value;
+    const start = el.search.selectionStart ?? q.length;
+    const end = el.search.selectionEnd ?? q.length;
+    el.search.value = q.slice(0, start) + text + q.slice(end);
+    const caret = start + text.length;
+    el.search.focus();
+    el.search.setSelectionRange(caret, caret);
+    // 走一遍 input 的既有逻辑（重新筛列表 / 起全文搜索），不要自己再算一遍
+    el.search.dispatchEvent(new Event('input', { bubbles: true }));
+    return;
+  }
   const clear = event.target.closest('[data-act="clear"]');
   if (clear) {
     saveSearchHistory([]);
@@ -113,7 +201,8 @@ async function runFullSearch(query) {
   searchInFlightQuery = '';
   if (!el.searchPanel) return;
   if (!data.items || !data.items.length) {
-    el.searchPanel.innerHTML = `<div class="search-empty">没有笔记包含「${escapeHtml(q)}」</div>`;
+    el.searchPanel.innerHTML = renderSearchChips(parseSearchInput(q).chips)
+      + `<div class="search-empty">没有笔记包含「${escapeHtml(q)}」</div>`;
     el.searchPanel.hidden = false;
     return;
   }
@@ -123,7 +212,8 @@ async function runFullSearch(query) {
     + `<span class="search-row-path">${escapeHtml(it.id)}</span>`
     + `<span class="search-row-snippet">${escapeHtml(it.snippet)}</span></button>`).join('');
   el.searchPanel.innerHTML = `<div class="search-head">${data.noteCount} 篇命中 · 共 ${data.total} 处`
-    + '<span class="search-head-key">Enter 打开第一篇 · Esc 关闭</span></div>' + rows;
+    + '<span class="search-head-key">Enter 打开第一篇 · Esc 关闭</span></div>'
+    + renderSearchChips(parseSearchInput(q).chips) + rows;
   el.searchPanel.hidden = false;
   data.items.forEach((it, i) => {
     const btn = el.searchPanel.querySelector(`.search-row[data-idx="${i}"]`);
@@ -168,7 +258,14 @@ function scrollToSearchMark(i) {
 
 function setSearchStatus() {
   const n = searchMarks.length;
-  if (!n) { setStatus(`没在这篇里找到「${searchQuery}」`); return; }
+  if (!n) {
+    if (!parseSearchInput(searchQuery).terms.length) {
+      setStatus('这是过滤查询（tag: / path: 之类），正文里没有字面词要高亮');
+      return;
+    }
+    setStatus(`没在这篇里找到「${searchQuery}」`);
+    return;
+  }
   setStatus(`第 ${searchHitIndex + 1} / ${n} 处 · Enter / Ctrl+G 下一处 · Shift+Ctrl+G 上一处 · Esc 清除高亮`);
 }
 
@@ -176,8 +273,10 @@ function highlightPreviewQuery(scrollToFirst) {
   clearSearchHighlight();
   const q = String(searchQuery || '').trim();
   if (!q || !el.preview || !el.preview.firstChild) { setSearchStatus(); return; }
-  const needle = q.toLowerCase();
-  const tokens = needle.split(/\s+/).filter(Boolean);
+  // 只拿自由词高亮：tag: / path: / before: 这类过滤项在正文里没有字面量，
+  // 短语（引号）按整串高亮，排除词（-词）不标
+  const tokens = parseSearchInput(q).terms.filter(Boolean);
+  if (!tokens.length) { setSearchStatus(); return; }
 
   // 收集某文本里所有词的命中区间，排序后合并重叠 / 相邻段
   function collectRanges(lower) {
@@ -800,8 +899,7 @@ const PALETTE_COMMANDS = [
   { name: '全文搜索', hint: 'Ctrl+F', run: () => { el.search.focus(); el.search.select(); } },
   { name: '插入日期', hint: 'Ctrl+;', run: () => insertDateTime(false) },
   { name: '插入时间', hint: 'Ctrl+Shift+;', run: () => insertDateTime(true) },
-  { name: '折叠全部分类', hint: '侧栏树', run: collapseAllFolders },
-  { name: '展开全部分类', hint: '侧栏树', run: expandAllFolders },
+  { name: '折叠 / 展开全部分类', hint: '侧栏树', run: toggleFoldAll },
   { name: '全部待办', hint: '跨笔记复选框', run: () => openDrawer('todo') },
   { name: '小记', hint: '随手记一条，回车即存', run: () => openDrawer('jot') },
   { name: '历史版本', hint: '当前这一篇', run: () => openDrawer('history') },
@@ -824,6 +922,11 @@ const PALETTE_COMMANDS = [
   { name: '导出 HTML', hint: '单文件、带样式', run: () => exportHtml() },
   { name: '整库备份（zip）', hint: '全部笔记 + 附件', run: () => downloadBackup() },
   { name: '对齐当前表格', hint: '把竖线排整齐', run: () => { if (alignTableAt(el.editor.selectionStart)) { markEdited(); toast('表格已对齐'); } else toast('光标不在表格里，或本来就已经对齐'); } },
+  { name: '优化排版（整篇）', hint: '先看 diff 再应用', run: () => openTidy() },
+  { name: '撤销', hint: '作用在编辑器 · Ctrl+Z', run: () => { el.editor.focus(); document.execCommand('undo'); } },
+  { name: '重做', hint: '作用在编辑器 · Ctrl+Y', run: () => { el.editor.focus(); document.execCommand('redo'); } },
+  { name: '清理 HTML 标签', hint: '网页粘贴来的 <font> 还原成纯文本', run: () => cleanHtmlInNote() },
+  { name: '打开涂鸦板', hint: '随手画，导出 PNG 或插入笔记', run: () => openSketch() },
   { name: '中英文加空格', hint: '中文写作 · 有选区只改选区', run: () => applyWritingTool('pangu') },
   { name: '标点改成全角', hint: '中文写作 · , ; : ? !', run: () => applyWritingTool('punct') },
   { name: '清除行内颜色', hint: '选区外那层 {red:…}', run: () => clearInlineColor() },

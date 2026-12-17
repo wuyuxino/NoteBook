@@ -961,7 +961,13 @@ function extractOutLinks(text) {
     const clean = line.replace(/`[^`]*`/g, ' ');
     WIKI_FRONT_RE.lastIndex = 0;
     let m;
-    while ((m = WIKI_FRONT_RE.exec(clean))) set.add(m[1].trim());
+    while ((m = WIKI_FRONT_RE.exec(clean))) {
+      // [[笔记#小节]] 算链接到「笔记」，锚点不参与目标匹配
+      const t = m[1].trim();
+      const i = t.indexOf('#');
+      const name = (i >= 0 ? t.slice(0, i) : t).trim();
+      if (name) set.add(name);
+    }
   }
   return set;
 }

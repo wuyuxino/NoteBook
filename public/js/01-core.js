@@ -53,13 +53,13 @@ const el = {
   btnTheme: document.getElementById('btn-theme'),
   btnDelete: document.getElementById('btn-delete'),
   btnClean: document.getElementById('btn-clean'),
-  btnUndo: document.getElementById('btn-undo'),
-  btnRedo: document.getElementById('btn-redo'),
-  btnCollapseAll: document.getElementById('btn-collapse-all'),
-  btnExpandAll: document.getElementById('btn-expand-all'),
+  btnFoldAll: document.getElementById('btn-fold-all'),
   welcome: document.getElementById('welcome'),
   workspace: document.getElementById('workspace'),
   noteName: document.getElementById('note-name'),
+  noteCrumb: document.getElementById('note-crumb'),
+  saveFlag: document.getElementById('save-flag'),
+  btnCompact: document.getElementById('btn-compact'),
   editorArea: document.getElementById('editor-area'),
   editor: document.getElementById('editor'),
   preview: document.getElementById('preview'),
@@ -192,6 +192,8 @@ const state = {
   tree: null,
   tags: [],
   activeTag: '',
+  /* 标签行是否展开（收起态只占两行，多的收进「＋N」） */
+  tagsExpanded: false,
   selectedFolder: '',
   collapsed: new Set(loadCollapsed()),
   stars: new Set(loadStars()),
@@ -215,6 +217,8 @@ const state = {
   conflictCheckedAt: 0,
   conflictDiskMtime: null,
   activity: null,
+  /* assets 图片的真实像素尺寸（name → [w, h]），渲染时给 <img> 补 width/height 用 */
+  assetMeta: {},
 };
 
 /* ================================================================
@@ -265,9 +269,41 @@ function fmtNow() {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+/** 顶栏「未保存」小标：每次状态文案变化时顺手刷新，不额外引入事件 */
+function renderSaveFlag() {
+  const flag = el.saveFlag;
+  if (!flag) return;
+  const dirty = !!state.currentId && state.editSeq !== state.savedSeq;
+  flag.hidden = !dirty;
+}
+
+/** 文件名输入框按内容自适应宽度：让「.md」紧贴名字，而不是被 flex 推到顶栏最右端 */
+const nameMeasure = document.createElement('canvas');
+function fitNoteTitle() {
+  const ed = el.noteName;
+  if (!ed || !ed.parentElement) return;
+  const cs = getComputedStyle(ed);
+  if (!cs.fontSize) return;
+  const ctx = nameMeasure.getContext('2d');
+  ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  const text = ed.value || '未命名笔记';
+  const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) + 2;
+  const crumbW = el.noteCrumb && !el.noteCrumb.hidden
+    ? el.noteCrumb.getBoundingClientRect().width + 6 : 0;
+  const avail = Math.max(72, ed.parentElement.clientWidth - crumbW - 46);
+  const want = Math.min(Math.max(ctx.measureText(text).width + pad, 54), avail);
+  ed.style.width = `${Math.round(want)}px`;
+}
+
+function setNoteName(text) {
+  el.noteName.value = text;
+  fitNoteTitle();
+}
+
 function setStatus(text, kind = '') {
   el.statusText.textContent = text;
   el.statusText.className = 'status-text' + (kind ? ` ${kind}` : '');
+  renderSaveFlag();
 }
 
 let toastTimer = null;

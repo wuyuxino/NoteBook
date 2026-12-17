@@ -159,6 +159,14 @@ function imgSizeAttr(w, h) {
   return ` style="${parts.join(';')}"`;
 }
 
+/** 附件图片的真实像素宽高（服务端 /api/assets/meta 给的），用于消掉「图加载完页面跳一下」 */
+function imgMetaAttr(src) {
+  const key = String(src || '').replace(/^(?:\.\/)?assets\//i, '');
+  const wh = state.assetMeta && state.assetMeta[key];
+  if (!wh || !(wh[0] > 0) || !(wh[1] > 0)) return '';
+  return ` width="${wh[0]}" height="${wh[1]}"`;
+}
+
 function mediaCardHtml(kind, name, src) {
   const href = safeMediaSrc(src);
   const label = (name || '').trim() || String(src || '').split('/').pop() || kind;
@@ -245,15 +253,26 @@ function inlineMd(raw, lineNo) {
   s = s.replace(/!\[([^\]\n]*)\]\(([^)\s]+)(?:\s*=\s*(\d{0,4})(?:x(\d{0,4}))?)?(?:\s+(&quot;|")([^"\n]*?)\5)?\)/g,
     (_, alt, src, w, h, q, cap) => {
       if (assetIsMissing(src)) return missingFileHtml('image', alt, src);
-      const img = `<img src="${resolveAsset(src)}" alt="${alt}"${imgSizeAttr(w, h)} loading="lazy">`;
+      const sizeAttr = imgSizeAttr(w, h);
+      const img = `<img src="${resolveAsset(src)}" alt="${alt}"${sizeAttr}${sizeAttr ? '' : imgMetaAttr(src)} loading="lazy" decoding="async">`;
       return cap && cap.trim()
         ? `<figure class="img-fig">${img}<figcaption>${cap}</figcaption></figure>`
         : img;
     });
   s = s.replace(/\[\[([^\]\n]+)\]\]/g, (_, rawName) => {
-    const name = rawName.trim();
-    const exists = knownNotes.has(name);
-    return `<a class="wiki-link${exists ? '' : ' missing'}" data-note="${name}">${name}</a>`;
+    // [[笔记#小节标题]]：链接目标是 # 之前那段，# 之后是标题锚点；[[#小节]] 表示本篇内跳转
+    const raw = rawName.trim();
+    const hash = raw.indexOf('#');
+    const name = hash >= 0 ? raw.slice(0, hash).trim() : raw;
+    const anchor = hash >= 0 ? raw.slice(hash + 1).trim() : '';
+    const exists = name ? knownNotes.has(name) : !!state.currentId;
+    const cls = `wiki-link${exists ? '' : ' missing'}${anchor ? ' has-anchor' : ''}`;
+    const target = ` data-note="${name}"`;
+    const anchorAttr = anchor ? ` data-anchor="${anchor}"` : '';
+    const label = name
+      ? `${name}${anchor ? `<span class="wiki-sec"># ${anchor}</span>` : ''}`
+      : `<span class="wiki-sec"># ${anchor}</span>`;
+    return `<a class="${cls}"${target}${anchorAttr}>${label}</a>`;
   });
   // 行内 #标签 → 可点标签链接触发筛选
   s = s.replace(/(^|\s)#([^\s#.,;:，。、：；！!?？()（）\[\]{}"'`<>|]+)/g, (_, pre, tag) => {
@@ -626,7 +645,7 @@ function renderGrid(arg, innerLines) {
   }
   if (!items.length) items.push({ alt: '', src: '' });
   const cells = items.map((it) => (it.src
-    ? `<figure class="grid-item"><img src="${resolveAsset(it.src)}" alt="${escapeHtml(it.alt)}" loading="lazy">`
+    ? `<figure class="grid-item"><img src="${resolveAsset(it.src)}" alt="${escapeHtml(it.alt)}"${imgMetaAttr(it.src)} loading="lazy" decoding="async">`
       + (it.alt ? `<figcaption>${escapeHtml(it.alt)}</figcaption>` : '') + '</figure>'
     : '<figure class="grid-item empty">在这里放 ![](assets/xxx.png)</figure>'));
   return `<div class="grid-block" style="grid-template-columns:repeat(${perRow}, minmax(0, 1fr))">${cells.join('')}</div>`;

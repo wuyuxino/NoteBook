@@ -62,6 +62,39 @@ function expandAllFolders() {
   renderList();
 }
 
+/** 所有分类是不是都已经折叠了（没有分类时按「没折叠」算，点一下先折叠） */
+function allFoldersCollapsed() {
+  return state.folders.length > 0 && state.folders.every((f) => state.collapsed.has(f));
+}
+
+/** 按钮是「折叠/展开」二合一：图标和提示按当前状态换，点一下总是做「另一件事」 */
+function syncFoldAllButton() {
+  const btn = el.btnFoldAll;
+  if (!btn) return;
+  const collapsed = allFoldersCollapsed();
+  const label = collapsed ? '展开全部分类' : '折叠全部分类';
+  if (btn.title !== label) btn.title = label;
+  btn.setAttribute('aria-label', label);
+  btn.dataset.state = collapsed ? 'collapsed' : 'expanded';
+  const icoCollapse = btn.querySelector('.ico-collapse');
+  const icoExpand = btn.querySelector('.ico-expand');
+  // 注意：svg 不是 HTMLElement，`svg.hidden = true` 只是挂了个普通 JS 属性，不会变成 hidden 特性，
+  // 样式一点也不变（实测两个图形同时存在、永远只看到第一个）。必须走特性。
+  if (icoCollapse) toggleHiddenAttr(icoCollapse, collapsed);
+  if (icoExpand) toggleHiddenAttr(icoExpand, !collapsed);
+}
+
+/** 用 hidden 特性而不是 .hidden 属性（SVG 元素没有反射的 hidden 属性） */
+function toggleHiddenAttr(node, hide) {
+  if (hide) node.setAttribute('hidden', '');
+  else node.removeAttribute('hidden');
+}
+
+function toggleFoldAll() {
+  if (allFoldersCollapsed()) expandAllFolders();
+  else collapseAllFolders();
+}
+
 /** 按手动顺序表排序：表内条目按表序在前，未登记的回退默认序附后 */
 function sortByOrder(entries, parent, orderMap, keyOf, defaultSort) {
   const rank = new Map((orderMap[parent] || []).map((id, i) => [id, i]));
@@ -241,7 +274,7 @@ async function handleDrop(drag, toFolder) {
       if (state.currentId === drag.id) {
         state.currentId = res.id;
         localStorage.setItem(LS.last, res.id);
-        el.noteName.value = noteBase(res.id);
+        setNoteName(noteBase(res.id));
       }
       if (state.selectedFolder === noteParent(drag.id)) state.selectedFolder = toFolder;
       expandTo(toFolder);
@@ -252,7 +285,7 @@ async function handleDrop(drag, toFolder) {
       if (state.currentId && state.currentId.startsWith(`${drag.id}/`)) {
         state.currentId = res.path + state.currentId.slice(drag.id.length);
         localStorage.setItem(LS.last, state.currentId);
-        el.noteName.value = noteBase(state.currentId);
+        setNoteName(noteBase(state.currentId));
       }
       if (state.selectedFolder === drag.id || state.selectedFolder.startsWith(`${drag.id}/`)) {
         state.selectedFolder = res.path + state.selectedFolder.slice(drag.id.length);
@@ -272,8 +305,11 @@ function noteRow(note, depth) {
   const row = document.createElement('div');
   row.className = 'note-item tree-note' + (note.id === state.currentId ? ' active' : '');
   row.dataset.id = note.id;
-  row.title = note.id;
-  row.style.paddingLeft = `${10 + depth * 16}px`;
+  // 紧凑模式会把日期/字数那行收起来，所以这两项始终挂在悬停提示里
+  row.title = `${note.id}\n${fmtTime(note.mtime)} · ${note.size} 字`;
+  // 目录行的文字起点 = padding(4+d*16) + 箭头 14 + 间隔 + 图标 15 + 间隔 ≈ 41 + d*16，
+  // 所以笔记标题用「父目录文字 + 16px」对齐，子项不再比父目录更靠左（以前是 10+d*16，反了 13px）
+  row.style.paddingLeft = `${depth > 0 ? 41 + depth * 16 : 10}px`;
   if (depth > 0) {
     row.classList.add('has-guide');
     row.style.setProperty('--guide', `${11 + (depth - 1) * 16}px`);
@@ -446,14 +482,39 @@ function renderTags() {
   el.tagList.textContent = '';
   if (!state.tags.length) {
     el.tagPanel.hidden = true;
+    el.tagPanel.classList.remove('expanded');
     return;
   }
   el.tagPanel.hidden = false;
+  const expanded = state.tagsExpanded === true;
+  el.tagPanel.classList.toggle('expanded', expanded);
+
+  // 收起态只露两行：本篇用到的标签 + 正在筛的那个排前面，其余收进「＋N」
+  // （展开态仍按频次全量铺开；state.tags 始终是全量，搜索的 tag: 补全不受影响）
+  const curNote = state.currentId ? state.notes.find((n) => n.id === state.currentId) : null;
+  const mine = new Set((curNote && Array.isArray(curNote.tags) ? curNote.tags : []).map((t) => String(t).toLowerCase()));
+  let ordered = state.tags;
+  if (!expanded) {
+    const activeArr = [];
+    const mineArr = [];
+    const back = [];
+    for (const t of state.tags) {
+      const k = t.tag.toLowerCase();
+      if (k === active) activeArr.push(t);
+      else if (mine.has(k)) mineArr.push(t);
+      else back.push(t);
+    }
+    ordered = [...activeArr, ...mineArr, ...back];
+  }
+
   const frag = document.createDocumentFragment();
-  for (const t of state.tags) {
+  for (const t of ordered) {
+    const k = t.tag.toLowerCase();
     const chip = document.createElement('button');
     chip.type = 'button';
-    chip.className = 'tag-chip' + (t.tag.toLowerCase() === active ? ' active' : '');
+    chip.className = 'tag-chip' + (k === active ? ' active' : '');
+    // 打标记：本篇用到的 / 正在筛的，折叠时优先保住
+    if (!expanded && (k === active || mine.has(k))) chip.dataset.keep = '1';
     chip.title = `按 #${t.tag} 筛选；再次点击取消`;
     const label = document.createElement('span');
     label.className = 'tag-chip-label';
@@ -470,9 +531,89 @@ function renderTags() {
     frag.appendChild(chip);
   }
   el.tagList.appendChild(frag);
+
+  const moreChip = (text, title, onClick) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tag-chip tag-more';
+    b.textContent = text;
+    b.title = title;
+    b.addEventListener('click', onClick);
+    return b;
+  };
+
+  // 展开态：全部铺开、限高自己滚，末尾给个「收起」
+  if (expanded) {
+    el.tagList.appendChild(moreChip('收起', '把标签行收回两行', () => {
+      state.tagsExpanded = false;
+      renderTags();
+    }));
+    return;
+  }
+
+  // 收起态：两行（24×2 + gap 5 = 53），超出的收进「＋N」
+  // 折叠顺序是先丢「非本篇」的，本篇标签和正在筛的那个尽量保住
+  const LIMIT = 54;
+  const dropTail = () => {
+    const kids = el.tagList.children;
+    for (let i = kids.length - 1; i >= 0; i -= 1) {
+      const c = kids[i];
+      if (c.classList.contains('tag-more')) continue;
+      if (c.dataset.keep !== '1') { c.remove(); return true; }
+    }
+    const tail = el.tagList.lastElementChild;
+    if (tail && !tail.classList.contains('tag-more') && kids.length > 1) { tail.remove(); return true; }
+    return false;
+  };
+  while (el.tagList.scrollHeight > LIMIT && dropTail()) { /* 继续裁 */ }
+  const hiddenCount = state.tags.length - el.tagList.children.length;
+  if (hiddenCount > 0) {
+    const more = moreChip(`+${hiddenCount}`, `还有 ${hiddenCount} 个标签，点开展开全部`, () => {
+      state.tagsExpanded = true;
+      renderTags();
+    });
+    el.tagList.appendChild(more);
+    while (el.tagList.scrollHeight > LIMIT && dropTail()) {
+      more.textContent = `+${state.tags.length - (el.tagList.children.length - 1)}`;
+    }
+  }
+}
+
+/** 顶栏面包屑：当前笔记所在分类逐级列出，点某级就跳到那个分类
+ *  只在分类层级 ≥1 时显示，根目录笔记留空（少一行噪音） */
+function renderNoteCrumb() {
+  const box = el.noteCrumb;
+  if (!box) return;
+  const finish = () => { if (typeof fitNoteTitle === 'function') fitNoteTitle(); };
+  const id = state.currentId;
+  if (!id) { box.textContent = ''; box.hidden = true; finish(); return; }
+  const dir = noteParent(id);
+  if (!dir) { box.textContent = ''; box.hidden = true; finish(); return; }
+  const segs = dir.split('/');
+  const frag = document.createDocumentFragment();
+  segs.forEach((name, i) => {
+    if (i) {
+      const sep = document.createElement('span');
+      sep.className = 'crumb-sep';
+      sep.textContent = '›';
+      frag.appendChild(sep);
+    }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'crumb-part';
+    b.textContent = name;
+    b.title = `定位到分类「${segs.slice(0, i + 1).join(' / ')}」`;
+    b.dataset.folder = segs.slice(0, i + 1).join('/');
+    frag.appendChild(b);
+  });
+  box.textContent = '';
+  box.appendChild(frag);
+  box.hidden = false;
+  finish();
 }
 
 function renderList() {
+  renderNoteCrumb();
   const q = el.search.value.trim().toLowerCase();
   const active = state.activeTag.toLowerCase();
   const items = state.notes.filter((n) => {
@@ -510,6 +651,7 @@ function renderList() {
     : `${state.notes.length} 篇`;
   syncSelAfterRender();
   setDocTitle(state.currentId);
+  syncFoldAllButton();
 }
 
 /* ================================================================
@@ -854,6 +996,27 @@ function markBlockImages() {
   }
 }
 
+/** 把节点克隆一份、剥掉「渲染后由脚本补上去」的东西，再拿去做签名比较。
+ *  这些运行时装饰只存在于当前 DOM 里，新渲染出来的节点没有，直接比 outerHTML 必然不等：
+ *  - .tbl-tools / .tbl-del（表格的「＋行/＋列」和「×」按钮）＋ data-nb-tools 标记
+ *  - img.img-block（独立成段图片补的 class；classList.remove 还会留下空的 class=""）
+ *  - iframe 上量出来的 height 样式、mermaid 的 data-processed */
+function cleanNodeForSig(node) {
+  const c = node.cloneNode(true);
+  c.querySelectorAll('.tbl-tools, .tbl-del').forEach((n) => n.remove());
+  c.querySelectorAll('[data-nb-tools]').forEach((n) => n.removeAttribute('data-nb-tools'));
+  if (c.removeAttribute) c.removeAttribute('data-nb-tools');   // 根节点自己也可能带
+  c.querySelectorAll('img.img-block').forEach((im) => {
+    im.classList.remove('img-block');
+    if (!im.classList.length) im.removeAttribute('class');
+  });
+  c.querySelectorAll('iframe[style]').forEach((f) => f.removeAttribute('style'));
+  c.querySelectorAll('[data-processed]').forEach((n) => n.removeAttribute('data-processed'));
+  c.querySelectorAll('[class=""]').forEach((n) => n.removeAttribute('class'));
+  if (c.getAttribute && c.getAttribute('class') === '') c.removeAttribute('class');
+  return c;
+}
+
 /** 块签名：长度 + 首尾片段，够判"这块没变"，又不用比对整段 outerHTML。
  *  html / mermaid 块用源码签名 —— 它们的 DOM 里带运行时状态（iframe 高度、渲染出的 SVG、
  *  源码/预览切换的 hidden），拿 outerHTML 比会永远对不上，导致每次输入都重建、iframe 重载闪烁。 */
@@ -866,19 +1029,19 @@ function nodeSig(node) {
       return `src|${t.length}|${t}`;
     }
   }
-  let s = node.outerHTML || '';
+  let s = cleanNodeForSig(node).outerHTML || '';
   s = s.replace(/ style="height:[^"]*"/g, '');          // iframe 量出来的高度
   s = s.replace(/ data-processed="[^"]*"/g, '');        // mermaid 渲染标记
+  s = s.replace(/ class=""/g, '');                      // classList.remove 之后留下的空 class
   return s.length + '|' + s.slice(0, 96) + '|' + s.slice(-96);
 }
 
 /** 按块增量更新预览：只重建真正变了的块，其余节点原地保留。
  *  全量 innerHTML 重建会让 html iframe 重新加载、图片重新解码、表格重新排版，
- *  连续输入时右侧就会一直闪。 */
+ *  连续输入时右侧就会一直闪。
+ *  注意：比对前**不要**去改当前 DOM（比如摘 img-block 的 class）——那会顺手改出新状态，
+ *  自己跟自己打架；运行时装饰统一由 cleanNodeForSig 在克隆体上剥掉。 */
 function patchPreview(nextHtml) {
-  // 图片段落的 img-block 是渲染后补加的 class，会写进 outerHTML；比对前先摘掉，
-  // 否则每段带图的段落每次都被判成"变了"，图也跟着重新解码闪一下
-  el.preview.querySelectorAll('img.img-block').forEach((img) => img.classList.remove('img-block'));
   const oldNodes = Array.from(el.preview.children);
   const tpl = document.createElement('template');
   tpl.innerHTML = nextHtml;
@@ -1110,3 +1273,60 @@ function applyText(newValue, caret, opts) {
   }
   markEdited();
 }
+
+/* ================================================================
+ *  侧栏底栏「更多」：19 个图标收进一个浮层，按 内容 / 工具 / 视图 分组
+ * ================================================================ */
+
+(() => {
+  const btn = document.getElementById('btn-foot-more');
+  const menu = document.getElementById('foot-more-menu');
+  if (!btn || !menu) return;
+
+  const open = () => {
+    menu.hidden = false;
+    btn.classList.add('on');
+    btn.setAttribute('aria-expanded', 'true');
+  };
+  const close = () => {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    btn.classList.remove('on');
+    btn.setAttribute('aria-expanded', 'false');
+  };
+
+  btn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (menu.hidden) open(); else close();
+  });
+  // 菜单项本身还有各自的点击处理（开抽屉 / 弹面板），先让它跑完再关浮层
+  menu.addEventListener('click', (ev) => {
+    if (ev.target.closest('button')) setTimeout(close, 0);
+  });
+  document.addEventListener('click', close);
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') close(); });
+})();
+
+/* ================================================================
+ *  顶栏面包屑：点某一级 → 侧栏定位到该分类并展开
+ * ================================================================ */
+
+(() => {
+  const box = document.getElementById('note-crumb');
+  if (!box) return;
+  box.addEventListener('click', (ev) => {
+    const b = ev.target.closest('.crumb-part');
+    if (!b) return;
+    const folder = b.dataset.folder || '';
+    if (!folder) return;
+    state.selectedFolder = folder;
+    expandTo(folder);
+    renderList();
+    const row = el.list && el.list.querySelector(`.tree-row[data-path="${folder.replace(/"/g, '\\"')}"]`);
+    if (row) {
+      el.list.scrollTop = Math.max(0, row.offsetTop - el.list.clientHeight / 3);
+      row.classList.add('flash');
+      setTimeout(() => row.classList.remove('flash'), 900);
+    }
+  });
+})();

@@ -39,6 +39,28 @@ async function refreshNotes() {
   }
   renderTags();
   renderList();
+  refreshAssetMeta();
+}
+
+/* ---------- assets 图片尺寸（只用于给 <img> 补 width/height，拿不到也不影响显示） ---------- */
+
+let assetMetaBusy = false;
+function refreshAssetMeta() {
+  if (assetMetaBusy) return Promise.resolve();
+  assetMetaBusy = true;
+  return api('/api/assets/meta', {}, 8000)
+    .then((map) => {
+      const next = {};
+      for (const [name, wh] of Object.entries(map || {})) {
+        if (Array.isArray(wh) && wh[0] > 0 && wh[1] > 0) next[name] = wh;
+      }
+      const before = Object.keys(state.assetMeta || {}).length;
+      state.assetMeta = next;
+      // 尺寸表变了（首屏才拿到 / 有新附件）就重画一次预览，让已有 <img> 也带上宽高
+      if (Object.keys(next).length !== before && state.currentId) schedulePreview(true);
+    })
+    .catch(() => { /* 服务端 404 或读取失败：不补宽高，图片照常显示 */ })
+    .finally(() => { assetMetaBusy = false; });
 }
 
 /* ---------- 记住每篇的阅读位置（滚动 + 光标） ---------- */
@@ -123,7 +145,7 @@ async function openNote(id, { focus = false } = {}) {
   state.selectedFolder = noteParent(id);
   el.editor.value = data.content;
   resetCharsBaseline(id, data.content);
-  el.noteName.value = noteBase(id);
+  setNoteName(noteBase(id));
   el.savedAt.textContent = fmtTime(data.mtime);
   localStorage.setItem(LS.last, id);
   expandTo(state.selectedFolder);
@@ -132,6 +154,7 @@ async function openNote(id, { focus = false } = {}) {
   renderPreview(true);   // 换笔记：整篇重建，别让上一篇的节点被复用到新正文里
   updateWordCount();
   renderList();
+  renderTags();          // 标签行默认把「本篇用到的标签」排前面，换篇要重排
   // 回到这篇上次读到的地方（第一次打开就是顶部）
   restorePos(id);
   // 切到另一篇时，若反向链接抽屉还开着，按新篇目刷新
@@ -375,7 +398,7 @@ async function renameNoteById(id) {
     if (state.currentId === id) {
       state.currentId = res.id;
       localStorage.setItem(LS.last, res.id);
-      el.noteName.value = noteBase(res.id);
+      setNoteName(noteBase(res.id));
     }
     await refreshNotes();
     toast(`已重命名为 ${res.id}${linksTail(res)}`);
@@ -390,7 +413,7 @@ async function renameNote() {
   const base = noteBase(state.currentId);
   const want = el.noteName.value.trim();
   if (!want || want === base) {
-    el.noteName.value = base;
+    setNoteName(base);
     return;
   }
 
@@ -402,11 +425,11 @@ async function renameNote() {
     state.currentId = res.id;
     localStorage.setItem(LS.last, res.id);
     await refreshNotes();
-    el.noteName.value = noteBase(res.id);
+    setNoteName(noteBase(res.id));
     setStatus('已重命名');
     toast('已重命名为 ' + res.id + linksTail(res));
   } catch (err) {
-    el.noteName.value = base;
+    setNoteName(base);
     toast(`重命名失败：${err.message}`, true);
     el.noteName.select();
   }
@@ -504,7 +527,7 @@ async function renameFolderPath(path) {
     }
     expandTo(res.path);
     await refreshNotes();
-    if (state.currentId) el.noteName.value = noteBase(state.currentId);
+    if (state.currentId) setNoteName(noteBase(state.currentId));
     toast(`已重命名为「${res.path}」${linksTail(res)}`);
   } catch (err) {
     toast(`重命名失败：${err.message}`, true);
@@ -625,8 +648,7 @@ function closeNewMenu() {
   el.newMenu.hidden = true;
 }
 
-if (el.btnCollapseAll) el.btnCollapseAll.addEventListener('click', collapseAllFolders);
-if (el.btnExpandAll) el.btnExpandAll.addEventListener('click', expandAllFolders);
+if (el.btnFoldAll) el.btnFoldAll.addEventListener('click', toggleFoldAll);
 
 el.btnNew.addEventListener('click', (ev) => {
   ev.stopPropagation();

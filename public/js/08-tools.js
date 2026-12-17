@@ -122,8 +122,6 @@ el.missPicker.addEventListener('change', async () => {
 el.editor.addEventListener('input', markEdited);
 
 if (el.btnClean) el.btnClean.addEventListener('click', cleanHtmlInNote);
-if (el.btnUndo) el.btnUndo.addEventListener('click', () => { el.editor.focus(); document.execCommand('undo'); });
-if (el.btnRedo) el.btnRedo.addEventListener('click', () => { el.editor.focus(); document.execCommand('redo'); });
 
 /* ---------- 编辑器输入增强：表格 Tab / 智能续行 / 快捷包格式 ---------- */
 
@@ -989,9 +987,12 @@ el.sidebar.addEventListener('drop', async (event) => {
 
 el.noteName.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') { event.preventDefault(); el.noteName.blur(); }
-  if (event.key === 'Escape') { el.noteName.value = state.currentId ? noteBase(state.currentId) : ''; el.noteName.blur(); }
+  if (event.key === 'Escape') { setNoteName(state.currentId ? noteBase(state.currentId) : ''); el.noteName.blur(); }
 });
 el.noteName.addEventListener('blur', () => { renameNote(); });
+// 边打边把输入框宽度撑开，别让名字被截在一段固定宽度里
+el.noteName.addEventListener('input', () => fitNoteTitle());
+window.addEventListener('resize', () => fitNoteTitle());
 
 el.btnNewEmpty.addEventListener('click', () => createNote());
 el.btnDelete.addEventListener('click', deleteNote);
@@ -1137,6 +1138,8 @@ if (el.btnEmoji) el.btnEmoji.addEventListener('click', () => toggleDrawer('emoji
     const before = ta.value.slice(Math.max(0, pos - 60), pos);
     const mNote = before.match(/\[\[([^[\]\n]{0,20})$/);
     if (mNote) {
+      // 已经敲了 `#`（`[[笔记#小节]]`）：后面的字是标题，不归补全管，直接收面板
+      if (mNote[1].includes('#')) return close();
       const next = { mode: 'note', query: mNote[1] };
       const changed = next.mode !== mode || next.query !== query;
       mode = next.mode; query = next.query; from = pos - query.length;
@@ -1555,43 +1558,61 @@ function insertFenceAtCaret() {
   markEdited();
 }
 
+/**
+ * 斜杠菜单条目。g = 分组（决定落在哪一列），hk = 右侧提示的快捷键（没有就留空）。
+ * 顺序即键盘 ↑↓ 的顺序，也是分组列的顺序（第一次出现的 g 决定列位置）。
+ */
 const SLASH_MENU = [
-  { label: '标题 1', k: 'h1 标题 biaoti', act: () => toggleHeading(1) },
-  { label: '标题 2', k: 'h2 标题', act: () => toggleHeading(2) },
-  { label: '标题 3', k: 'h3 标题', act: () => toggleHeading(3) },
-  { label: '正文段落', k: 'p 正文 段落', act: () => toggleHeading(0) },
-  { label: '待办清单', k: 'todo 待办 任务', act: () => runInsert('todo') },
-  { label: '无序列表', k: 'ul list 列表 无序', act: () => prefixCurrentLine('- ') },
-  { label: '有序列表', k: 'ol 数字 有序', act: () => prefixCurrentLine('1. ') },
-  { label: '引用', k: 'quote 引用', act: () => runInsert('quote') },
-  { label: '代码块', k: 'code 代码', act: () => insertFenceAtCaret() },
-  { label: '表格', k: 'table 表格', act: () => runInsert('table') },
-  { label: '公式块', k: 'math 公式 latex', act: () => runInsert('mathblock') },
-  { label: '行内公式', k: 'inline math 行内公式', act: () => runInsert('math') },
-  { label: '分割线', k: 'hr 分割线', act: () => runInsert('hr') },
-  { label: '高亮块', k: 'callout 高亮 提示', act: () => runInsert('callout') },
-  { label: '折叠块', k: 'fold 折叠 收起', act: () => runInsert('fold') },
-  { label: '时间线', k: 'timeline 时间线', act: () => runInsert('timeline') },
-  { label: '步骤条', k: 'steps 步骤 流程', act: () => runInsert('steps') },
-  { label: '进度条', k: 'progress 进度', act: () => runInsert('progress') },
-  { label: '状态徽章', k: 'badge 徽章 标签', act: () => runInsert('badge') },
-  { label: '日历', k: 'calendar 日历', act: () => runInsert('calendar') },
-  { label: '流程图', k: 'mermaid 流程图 时序图', act: () => runInsert('mermaid') },
-  { label: '分栏两列', k: 'cols 分栏 两列', act: () => runInsert('cols') },
-  { label: '图片并排', k: 'grid 并排 图片对比', act: () => runInsert('grid') },
-  { label: '目录', k: 'toc 目录', act: () => runInsert('toc') },
-  { label: '脚注', k: 'footnote 脚注', act: () => runInsert('footnote') },
-  { label: '图片', k: 'image 图片 截图', act: () => runInsert('image') },
-  { label: '附件', k: 'file 附件', act: () => runInsert('file') },
-  { label: '视频 / 音频', k: 'video audio 视频 音频', act: () => runInsert('video') },
-  { label: 'PDF 内嵌', k: 'pdf', act: () => runInsert('pdf') },
-  { label: '表情', k: 'emoji 表情', act: () => runInsert('emoji') },
+  { label: '标题 1', g: '标题', k: 'h1 一级标题 标题 biaoti', hk: 'Ctrl+1', act: () => toggleHeading(1) },
+  { label: '标题 2', g: '标题', k: 'h2 二级标题 标题', hk: 'Ctrl+2', act: () => toggleHeading(2) },
+  { label: '标题 3', g: '标题', k: 'h3 三级标题 标题', hk: 'Ctrl+3', act: () => toggleHeading(3) },
+  { label: '标题 4', g: '标题', k: 'h4 四级标题 标题', hk: 'Ctrl+4', act: () => toggleHeading(4) },
+  { label: '标题 5', g: '标题', k: 'h5 五级标题 标题', hk: 'Ctrl+5', act: () => toggleHeading(5) },
+  { label: '标题 6', g: '标题', k: 'h6 六级标题 标题', hk: 'Ctrl+6', act: () => toggleHeading(6) },
+  { label: '正文段落', g: '标题', k: 'p 正文 段落 普通 zhengwen', hk: 'Ctrl+0', act: () => toggleHeading(0) },
+
+  { label: '无序列表', g: '列表', k: 'ul list 列表 无序 圆点', act: () => prefixCurrentLine('- ') },
+  { label: '有序列表', g: '列表', k: 'ol order 数字 有序 列表', act: () => prefixCurrentLine('1. ') },
+  { label: '待办清单', g: '列表', k: 'todo task 待办 任务 勾选 清单', act: () => runInsert('todo') },
+  { label: '引用', g: '列表', k: 'quote 引用 yinyong', act: () => runInsert('quote') },
+  { label: '代码块', g: '列表', k: 'code 代码 围栏 fence', act: () => insertFenceAtCaret() },
+  { label: '表格', g: '列表', k: 'table 表格 biaoge', act: () => runInsert('table') },
+  { label: '分割线', g: '列表', k: 'hr 分割线 横线', act: () => runInsert('hr') },
+
+  { label: '公式块', g: '公式与标记', k: 'math latex 公式 数学 gongshi', act: () => runInsert('mathblock') },
+  { label: '行内公式', g: '公式与标记', k: 'inline math 行内公式 公式', act: () => runInsert('math') },
+  { label: '脚注', g: '公式与标记', k: 'footnote 脚注 jiaozhu', act: () => runInsert('footnote') },
+  { label: '高亮块', g: '公式与标记', k: 'callout 高亮 提示 强调 alert', act: () => runInsert('callout') },
+  { label: '折叠块', g: '公式与标记', k: 'fold 折叠 收起 详情', act: () => runInsert('fold') },
+  { label: '状态徽章', g: '公式与标记', k: 'badge 徽章 标签 状态', act: () => runInsert('badge') },
+  { label: '进度条', g: '公式与标记', k: 'progress 进度 百分比', act: () => runInsert('progress') },
+
+  { label: '时间线', g: '卡片与布局', k: 'timeline 时间线 时间轴', act: () => runInsert('timeline') },
+  { label: '步骤条', g: '卡片与布局', k: 'steps 步骤 流程 分步', act: () => runInsert('steps') },
+  { label: '分栏两列', g: '卡片与布局', k: 'cols column 分栏 两列 双栏', act: () => runInsert('cols') },
+  { label: '图片并排', g: '卡片与布局', k: 'grid 并排 对比 双图 图片', act: () => runInsert('grid') },
+  { label: '日历', g: '卡片与布局', k: 'calendar 日历 月历', act: () => runInsert('calendar') },
+  { label: '目录', g: '卡片与布局', k: 'toc 目录 大纲 索引', act: () => runInsert('toc') },
+
+  { label: '图片', g: '媒体与图表', k: 'image img 图片 插图 截图', act: () => runInsert('image') },
+  { label: '附件', g: '媒体与图表', k: 'file attach 附件 文件 下载', act: () => runInsert('file') },
+  { label: '视频 / 音频', g: '媒体与图表', k: 'video audio 视频 音频 播放', act: () => runInsert('video') },
+  { label: 'PDF 内嵌', g: '媒体与图表', k: 'pdf 文档 内嵌', act: () => runInsert('pdf') },
+  { label: '流程图', g: '媒体与图表', k: 'mermaid 流程图 时序图 甘特 图', act: () => runInsert('mermaid') },
+  { label: '表情', g: '媒体与图表', k: 'emoji 表情 符号', hk: 'Ctrl+Shift+E', act: () => runInsert('emoji') },
 ];
+
+/** 分组名按首次出现顺序排好，渲染时一列一组 */
+const SLASH_GROUPS = SLASH_MENU.reduce((acc, it) => {
+  if (!acc.includes(it.g)) acc.push(it.g);
+  return acc;
+}, []);
 
 function closeSlash() {
   if (slashPop.hidden) return;
   slashPop.hidden = true;
   slashPop.textContent = '';
+  slashPop.classList.remove('slash-cols');
   slashItems = [];
   slashActive = 0;
   slashFrom = -1;
@@ -1623,29 +1644,62 @@ function paintSlashActive() {
   }
 }
 
-function renderSlash() {
-  slashPop.textContent = '';
-  slashItems.forEach((it, i) => {
-    const row = document.createElement('div');
-    row.className = 'ac-row';
-    row.dataset.idx = String(i);
-    row.setAttribute('role', 'option');
-    const main = document.createElement('span');
-    main.className = 'ac-main';
-    main.textContent = it.label;
-    const sub = document.createElement('span');
-    sub.className = 'ac-sub';
-    sub.textContent = it.k.split(' ')[0];
-    row.append(main, sub);
-    row.addEventListener('mouseenter', () => {
-      if (Date.now() < slashHoverLock) return;   // 刚重建 / 刚用键盘选过，别抢
-      if (slashActive === i) return;
-      slashActive = i;
-      paintSlashActive();
-    });
-    row.addEventListener('click', () => slashAccept(i));
-    slashPop.appendChild(row);
+/** 造一行；flat=true 时右侧显示分组名（筛选结果用），否则显示快捷键提示 */
+function makeSlashRow(it, i, flat) {
+  const row = document.createElement('div');
+  row.className = 'ac-row';
+  row.dataset.idx = String(i);
+  row.setAttribute('role', 'option');
+  const main = document.createElement('span');
+  main.className = 'ac-main';
+  main.textContent = it.label;
+  const tail = document.createElement('span');
+  if (flat) {
+    tail.className = 'ac-sub';
+    tail.textContent = it.g;
+  } else {
+    tail.className = 'ac-hint';
+    tail.textContent = it.hk || '';
+  }
+  row.append(main, tail);
+  if (!flat && it.hk) row.title = `${it.label}　${it.hk}`;
+  row.addEventListener('mouseenter', () => {
+    if (Date.now() < slashHoverLock) return;   // 刚重建 / 刚用键盘选过，别抢
+    if (slashActive === i) return;
+    slashActive = i;
+    paintSlashActive();
   });
+  row.addEventListener('click', () => slashAccept(i));
+  return row;
+}
+
+/**
+ * flat=true（有筛选词）：单列结果列表，滚动。
+ * flat=false（只敲了 /）：按分组摆成多列，一屏铺完不滚动。
+ */
+function renderSlash(flat) {
+  slashPop.textContent = '';
+  slashPop.classList.toggle('slash-cols', !flat);
+  if (flat) {
+    slashItems.forEach((it, i) => slashPop.appendChild(makeSlashRow(it, i, true)));
+  } else {
+    const cols = document.createElement('div');
+    cols.className = 'ac-cols';
+    SLASH_GROUPS.forEach((g) => {
+      const col = document.createElement('div');
+      col.className = 'ac-col';
+      const head = document.createElement('div');
+      head.className = 'ac-col-head';
+      head.textContent = g;
+      col.appendChild(head);
+      // 按 SLASH_MENU 的下标找，保证 data-idx 与 slashItems 一一对应
+      slashItems.forEach((it, i) => {
+        if (it.g === g) col.appendChild(makeSlashRow(it, i, false));
+      });
+      cols.appendChild(col);
+    });
+    slashPop.appendChild(cols);
+  }
   slashHoverLock = Date.now() + 150;
   paintSlashActive();
 }
@@ -1677,14 +1731,15 @@ function slashDetect() {
   const pool = term
     ? SLASH_MENU.filter((it) => (it.label + ' ' + it.k).toLowerCase().indexOf(term) >= 0)
     : SLASH_MENU;
-  const next = pool.slice(0, 12);
+  // 没筛选词就把全部条目一屏铺开（分组多列）；有筛选词只列前 12 条
+  const next = term ? pool.slice(0, 12) : pool;
   if (!next.length) return closeSlash();
-  const sig = next.map((it) => it.label).join('|');
+  const sig = (term ? 'F|' : 'A|') + next.map((it) => it.label).join('|');
   if (sig !== slashSig) {
     slashSig = sig;
     slashItems = next;
     slashActive = 0;
-    renderSlash();
+    renderSlash(!!term);
   }
   slashPop.hidden = false;
   positionSlash();

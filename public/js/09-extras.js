@@ -452,6 +452,39 @@ el.btnTheme.addEventListener('click', () => {
   applyTheme(nextTheme());
 });
 
+if (el.btnCompact) {
+  el.btnCompact.addEventListener('click', () => {
+    applyCompact(!document.body.classList.contains('compact-list'));
+  });
+}
+
+/* 顶栏右侧「更多操作」：清理 HTML / 涂鸦板 / 删除笔记 收进一个小浮层 */
+const btnToolMore = document.getElementById('btn-tool-more');
+const toolMoreMenu = document.getElementById('tool-more-menu');
+if (btnToolMore && toolMoreMenu) {
+  const setToolMore = (on) => {
+    toolMoreMenu.hidden = !on;
+    btnToolMore.classList.toggle('on', on);
+    btnToolMore.setAttribute('aria-expanded', on ? 'true' : 'false');
+  };
+  btnToolMore.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setToolMore(toolMoreMenu.hidden);
+  });
+  // 菜单项自己的点击处理先跑完，再收浮层
+  toolMoreMenu.addEventListener('click', (event) => {
+    if (event.target.closest('button')) setTimeout(() => setToolMore(false), 0);
+  });
+  document.addEventListener('click', (event) => {
+    if (toolMoreMenu.hidden) return;
+    if (event.target.closest('#tool-more-menu') || event.target.closest('#btn-tool-more')) return;
+    setToolMore(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !toolMoreMenu.hidden) setToolMore(false);
+  });
+}
+
 for (const btn of el.modeSwitch.querySelectorAll('button')) {
   btn.addEventListener('click', () => applyMode(btn.dataset.mode));
 }

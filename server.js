@@ -487,6 +487,11 @@ fs.mkdirSync(HISTORY_DIR, { recursive: true });
 const HISTORY_KEEP = 30;          // 每篇笔记最多留 30 个版本
 const HISTORY_GAP_MS = 60 * 1000; // 60 秒内的连续保存合并成一个版本
 const HISTORY_MIN_CHARS = 200;    // 或者字数变化超过 200 也立刻留一版
+// 全库上限：只有「每篇 30 版」的话，笔记越多总量越涨且永不回收
+// （48 篇时实测 613 文件 / 6.6MB，500 篇就是 70MB 级别的纯增量）
+const HISTORY_TOTAL_MAX_FILES = 6000;
+const HISTORY_TOTAL_MAX_BYTES = 300 * 1024 * 1024;
+const HISTORY_PRUNE_GAP_MS = 5 * 60 * 1000; // 最多 5 分钟扫一次全库
 
 function historyDir(id) {
   return path.join(HISTORY_DIR, id.split('/').join('_'));
@@ -538,7 +543,61 @@ async function snapshotNote(id, prevContent, nextContent) {
   for (const old of all.slice(HISTORY_KEEP)) {
     await fsp.rm(path.join(dir, `${old.name}.md`), { force: true }).catch(() => {});
   }
+  pruneHistoryGlobal().catch(() => {}); // 节流：最多 5 分钟算一次全库总量
   return file.slice(0, -3);
+}
+
+let lastHistoryPrune = 0;
+let historyPruneRunning = false;
+
+/**
+ * 全库历史清理：每篇 30 版只保证「单篇不爆」，总量仍需一条 LRU 兜底。
+ * 超过文件数或总字节上限时，从最老的版本开始删，并顺手清空目录。
+ */
+async function pruneHistoryGlobal({ force = false, maxFiles = HISTORY_TOTAL_MAX_FILES, maxBytes = HISTORY_TOTAL_MAX_BYTES } = {}) {
+  if (historyPruneRunning) return { skipped: 'running' };
+  if (!force && Date.now() - lastHistoryPrune < HISTORY_PRUNE_GAP_MS) return { skipped: 'throttled' };
+  historyPruneRunning = true;
+  lastHistoryPrune = Date.now();
+  try {
+    let dirs = [];
+    try { dirs = await fsp.readdir(HISTORY_DIR, { withFileTypes: true }); } catch { return { files: 0 }; }
+    const all = [];
+    for (const dir of dirs) {
+      if (!dir.isDirectory()) continue;
+      const full = path.join(HISTORY_DIR, dir.name);
+      let entries = [];
+      try { entries = await fsp.readdir(full, { withFileTypes: true }); } catch { continue; }
+      let alive = 0;
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;
+        try {
+          const stat = await fsp.stat(path.join(full, entry.name));
+          all.push({ full: path.join(full, entry.name), mtime: stat.mtimeMs, size: stat.size, dir: full });
+          alive += 1;
+        } catch { /* 读不到就跳过 */ }
+      }
+      if (alive === 0) await fsp.rm(full, { recursive: true, force: true }).catch(() => {});
+    }
+
+    let totalBytes = all.reduce((sum, f) => sum + f.size, 0);
+    const before = { files: all.length, bytes: totalBytes };
+    if (all.length <= maxFiles && totalBytes <= maxBytes) {
+      return { ...before, removed: 0 };
+    }
+
+    all.sort((a, b) => a.mtime - b.mtime); // 最老的先删
+    let removed = 0;
+    for (const file of all) {
+      if (all.length - removed <= maxFiles && totalBytes <= maxBytes) break;
+      await fsp.rm(file.full, { force: true }).catch(() => {});
+      totalBytes -= file.size;
+      removed += 1;
+    }
+    return { ...before, removed, after: { files: all.length - removed, bytes: totalBytes } };
+  } finally {
+    historyPruneRunning = false;
+  }
 }
 
 async function readHistory(id, name) {
@@ -555,14 +614,111 @@ async function readHistory(id, name) {
  *  全文搜索（直接扫 .md，散文级笔记量下够快）
  * ------------------------------------------------------------------ */
 
+/* ---------- 搜索语法解析 ----------
+ * 全部大小写不敏感，`-` 前缀表示排除：
+ *   tag:工作         正文 #标签 命中（`#工作/项目` 这种分层标签也算）
+ *   path:智慧转播     笔记路径（id）包含
+ *   title:跟球        文件名包含
+ *   before:2026-12   修改时间早于（不含）该时间点
+ *   after:2026-01    修改时间不早于该时间点
+ *   date:2026-12     修改时间落在该年 / 该月 / 该日
+ *   "精确短语"        按整串匹配（内部空格不拆）
+ *   -词              排除包含该词的笔记
+ *   has:image        正文里有图片
+ *   todo:open        还有没勾完的待办（todo:done 全部勾完 / todo:any 有清单）
+ *   link:笔记名       正文里有指向该笔记的 [[双链]]（名字或路径前缀都行）
+ *   orphan:          这篇没有任何出链（正文里一个 [[ ]] 都没有）
+ */
+const SEARCH_KV_KEYS = new Set(['tag', 'path', 'in', 'title', 'before', 'after', 'date', 'has', 'todo', 'link', 'orphan']);
+
+/** 布尔型过滤项（`orphan:` 这种冒号后面可以什么都不写） */
+const SEARCH_BOOL_KEYS = new Set(['orphan']);
+
+/**
+ * 把 `2026` / `2026-12` / `2026-12-16` 解析成毫秒时间戳。
+ * isEnd=true 时返回该粒度的**下一个**时间点（右开边界），供 before / date 使用。
+ */
+function parseTimeBoundary(raw, isEnd) {
+  const m = /^(\d{4})(?:[-/.](\d{1,2}))?(?:[-/.](\d{1,2}))?$/.exec(String(raw || '').trim());
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = m[2] ? Number(m[2]) : null;
+  const d = m[3] ? Number(m[3]) : null;
+  if (mo != null && (mo < 1 || mo > 12)) return null;
+  if (d != null && (d < 1 || d > 31)) return null;
+  const start = new Date(y, (mo || 1) - 1, d || 1).getTime();
+  if (!Number.isFinite(start)) return null;
+  if (!isEnd) return start;
+  if (d != null) return start + 24 * 3600 * 1000;
+  if (mo != null) return new Date(y, mo, 1).getTime();
+  return new Date(y + 1, 0, 1).getTime();
+}
+
+function parseSearchQuery(raw) {
+  const parsed = {
+    raw: String(raw || '').trim(),
+    text: [], phrases: [], negText: [],
+    tags: [], negTags: [], paths: [], titles: [],
+    before: null, after: null,
+    hasImage: false, todo: '', links: [], orphan: false,
+  };
+  const re = /"([^"]*)"|(\S+)/g;
+  let m;
+  while ((m = re.exec(parsed.raw))) {
+    if (m[1] != null) {
+      const p = m[1].trim().toLowerCase();
+      if (p) parsed.phrases.push(p);
+      continue;
+    }
+    let word = m[2];
+    let neg = false;
+    if (word.length > 1 && word.startsWith('-')) { neg = true; word = word.slice(1); }
+    const kv = /^([A-Za-z]+):(.*)$/.exec(word);
+    const key = kv ? kv[1].toLowerCase() : '';
+    if (kv && SEARCH_KV_KEYS.has(key)) {
+      const val = kv[2].trim();
+      if (!val && !SEARCH_BOOL_KEYS.has(key)) continue;
+      if (key === 'tag') (neg ? parsed.negTags : parsed.tags).push(val.toLowerCase());
+      else if (key === 'path' || key === 'in') { if (!neg) parsed.paths.push(val.toLowerCase()); }
+      else if (key === 'title') { if (!neg) parsed.titles.push(val.toLowerCase()); }
+      else if (key === 'before') { const t = parseTimeBoundary(val, false); if (t) parsed.before = t; }
+      else if (key === 'after') { const t = parseTimeBoundary(val, false); if (t) parsed.after = t; }
+      else if (key === 'date') {
+        const from = parseTimeBoundary(val, false);
+        const to = parseTimeBoundary(val, true);
+        if (from && to) { parsed.after = from; parsed.before = to; }
+      } else if (key === 'has') {
+        const v = val.toLowerCase();
+        if (!neg && (v === 'image' || v === 'img' || v === '图片' || v === '图')) parsed.hasImage = true;
+      } else if (key === 'todo') {
+        const v = val.toLowerCase();
+        const map = { open: 'open', undone: 'open', 未完成: 'open', done: 'done', 完成: 'done', any: 'any', all: 'any' };
+        if (!neg && map[v]) parsed.todo = map[v];
+      } else if (key === 'link') {
+        if (!neg && val) parsed.links.push(val.toLowerCase());
+      } else if (key === 'orphan') {
+        // orphan: / orphan:1 / orphan:yes 都算开启；-orphan: 表示「只要有出链的」
+        const on = !val || /^(1|yes|true|y|是)$/i.test(val);
+        if (on) parsed.orphan = !neg;
+      }
+      continue;
+    }
+    const low = word.toLowerCase();
+    if (neg) parsed.negText.push(low);
+    else parsed.text.push(low);
+  }
+  return parsed;
+}
+
 async function searchNotes(query, limit = 40) {
   const q = String(query || '').trim();
-  if (!q) return { q, total: 0, items: [] };
+  if (!q) return { q, total: 0, items: [], noteCount: 0 };
+  const parsed = parseSearchQuery(q);
 
-  // 多词 AND：按空白拆词，一篇必须同时包含所有词才算命中；单词维持整串子串口径。
-  const tokens = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const multi = tokens.length > 1;
-  const needle = tokens[0] || '';
+  // 自由词 AND：一篇必须同时包含所有词（短语按整串）；过滤项另算，见 walk()
+  const terms = parsed.text.concat(parsed.phrases);
+  const multi = terms.length > 1;
+  const needle = terms[0] || '';
   const items = [];
 
   /** 统计某子串在 lower 中的出现次数（单篇上限 5，与原口径一致） */
@@ -585,10 +741,13 @@ async function searchNotes(query, limit = 40) {
 
   // 倒排索引召回：单词沿用整串 bigram 交集；多词取各词召回集合的并集，
   // 精排阶段再做 AND 过滤，保证不漏召回。未进索引（缓存未热）的文档放行兜底。
+  // 纯过滤查询（只有 tag: / path: 之类，没有自由词）不做召回裁剪，直接全扫。
   let candidates = null;
-  if (!multi) {
-    const qNorm = normalizeIndexText(q);
-    const qGrams = qNorm.length >= 2 ? gramsOf(q) : null;
+  if (!terms.length) {
+    candidates = null;
+  } else if (!multi) {
+    const qNorm = normalizeIndexText(needle);
+    const qGrams = qNorm.length >= 2 ? gramsOf(needle) : null;
     if (qGrams && qGrams.size) {
       candidates = null;
       for (const g of qGrams) {
@@ -600,7 +759,7 @@ async function searchNotes(query, limit = 40) {
   } else {
     candidates = new Set();
     let anyHit = false;
-    for (const t of tokens) {
+    for (const t of terms) {
       const grams = normalizeIndexText(t).length >= 2 ? gramsOf(t) : null;
       if (!grams || !grams.size) continue;
       for (const g of grams) {
@@ -628,6 +787,17 @@ async function searchNotes(query, limit = 40) {
       }
       if (!entry.name.toLowerCase().endsWith('.md')) continue;
       const id = prefix ? `${prefix}/${entry.name.slice(0, -3)}` : entry.name.slice(0, -3);
+
+      // 路径 / 文件名过滤不读正文，先判掉，省一次读盘
+      if (parsed.paths.length) {
+        const idLower = id.toLowerCase();
+        if (!parsed.paths.every((p) => idLower.includes(p))) continue;
+      }
+      if (parsed.titles.length) {
+        const base = id.split('/').pop().toLowerCase();
+        if (!parsed.titles.every((t) => base.includes(t))) continue;
+      }
+
       if (candidates && docIndex.has(id) && !candidates.has(id)) continue;
       try {
         const cached = await getCachedNote(id, full);
@@ -636,26 +806,63 @@ async function searchNotes(query, limit = 40) {
         let hits = 0;
         let snippet = '';
 
-        if (!multi) {
-          let pos = lower.indexOf(needle);
-          let firstPos = pos;
-          while (pos >= 0 && hits < 5) {
-            hits += 1;
-            if (hits === 1) firstPos = pos;
-            pos = lower.indexOf(needle, pos + needle.length);
+        // 时间过滤（按磁盘 mtime，和列表里显示的「最近修改」同一个口径）
+        if (parsed.before && !(cached.mtime < parsed.before)) continue;
+        if (parsed.after && !(cached.mtime >= parsed.after)) continue;
+
+        // 标签过滤：#工作 能命中 #工作/项目
+        if (parsed.tags.length || parsed.negTags.length) {
+          const tagList = extractTags(content).map((t) => t.toLowerCase());
+          const hitTag = (t) => tagList.some((x) => x.includes(t));
+          if (parsed.tags.length && !parsed.tags.every(hitTag)) continue;
+          if (parsed.negTags.length && parsed.negTags.some(hitTag)) continue;
+        }
+
+        // 正文内容类过滤：has:image / todo: / link: / orphan:
+        if (parsed.hasImage && !/!\[[^\]\n]*\]\([^)\s]+/.test(content)) continue;
+
+        if (parsed.todo) {
+          const marks = content.match(/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/gm) || [];
+          if (!marks.length) continue;
+          if (parsed.todo === 'open' && !marks.some((l) => /\[\s*\]/.test(l))) continue;
+          if (parsed.todo === 'done' && !marks.some((l) => /\[[xX]\]/.test(l))) continue;
+        }
+
+        if (parsed.links.length) {
+          const targets = [];
+          const lre = /\[\[([^\]\n]+)\]\]/g;
+          let lm;
+          while ((lm = lre.exec(content))) {
+            const t = wikiTarget(lm[1]).toLowerCase();
+            if (t) targets.push(t);
           }
-          if (hits) snippet = snippetAt(content, firstPos, needle.length);
-        } else {
-          const perToken = tokens.map((t) => countToken(lower, t));
-          if (perToken.some((c) => c === 0)) continue;   // AND：缺任一词即不命中
-          hits = perToken.reduce((s, c) => s + c, 0);
+          if (!parsed.links.every((want) => targets.some((t) => t.includes(want)))) continue;
+        }
+
+        if (parsed.orphan) {
+          // 出链口径：围栏代码块里的 [[ ]] 不算（和反向链接扫描一致）
+          const body = content.replace(/^\s*```[\s\S]*?^\s*```/gm, '');
+          if (/\[\[[^\]\n]+\]\]/.test(body.replace(/`[^`\n]*`/g, ''))) continue;
+        }
+
+        if (terms.length) {
+          const perTerm = terms.map((t) => countToken(lower, t));
+          if (perTerm.some((c) => c === 0)) continue;          // AND：缺任一词即不命中
+          if (parsed.negText.some((t) => lower.includes(t))) continue;
+          hits = perTerm.reduce((s, c) => s + c, 0);
           let bestPos = -1;
           let bestTok = '';
-          for (const t of tokens) {
+          for (const t of terms) {
             const p = lower.indexOf(t);
             if (p >= 0 && (bestPos < 0 || p < bestPos)) { bestPos = p; bestTok = t; }
           }
           snippet = bestPos >= 0 ? snippetAt(content, bestPos, bestTok.length) : '';
+        } else {
+          // 纯过滤查询：命中数记 1，片段取第一行有内容的正文
+          if (parsed.negText.some((t) => lower.includes(t))) continue;
+          hits = 1;
+          snippet = content.split('\n').map((l) => l.trim()).find((l) => l) || '';
+          snippet = snippet.slice(0, 90);
         }
 
         if (hits) {
@@ -668,7 +875,26 @@ async function searchNotes(query, limit = 40) {
   await walk(NOTES_DIR, '');
   items.sort((a, b) => b.hits - a.hits || b.mtime - a.mtime);
   const total = items.reduce((sum, it) => sum + it.hits, 0);
-  return { q, total, items: items.slice(0, limit), noteCount: items.length };
+  return {
+    q,
+    total,
+    items: items.slice(0, limit),
+    noteCount: items.length,
+    parsed: {
+      terms,
+      tags: parsed.tags,
+      negTags: parsed.negTags,
+      paths: parsed.paths,
+      titles: parsed.titles,
+      negText: parsed.negText,
+      before: parsed.before,
+      after: parsed.after,
+      hasImage: parsed.hasImage,
+      todo: parsed.todo,
+      links: parsed.links,
+      orphan: parsed.orphan,
+    },
+  };
 }
 
 /* ---------- 跨笔记待办汇总 ---------- */
@@ -734,6 +960,16 @@ async function scanTodos(limit = 800) {
 const WIKI_LINK_RE = /\[\[([^\]\n]+)\]\]/g;
 
 /**
+ * `[[笔记名#小节标题]]` 里 `#` 之后是标题锚点，链接目标只是 `#` 之前那一段。
+ * `[[#小节]]`（本篇内跳转）目标为空串，调用方按「无目标」处理。
+ */
+function wikiTarget(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  const i = s.indexOf('#');
+  return (i >= 0 ? s.slice(0, i) : s).trim();
+}
+
+/**
  * 扫描所有笔记，返回链接到 targetId 的条目。
  * 匹配口径与前端双链一致：`[[目标]]` 的目标可以是完整 id，
  * 也可以只是不带分类的笔记名（basename 兜底）。代码块 / 行内代码里的不算引用。
@@ -779,7 +1015,7 @@ async function scanBacklinks(targetId) {
         WIKI_LINK_RE.lastIndex = 0;
         let m;
         while ((m = WIKI_LINK_RE.exec(clean))) {
-          const target = m[1].trim();
+          const target = wikiTarget(m[1]);
           if (target !== targetId && target !== base) continue;
           const key = `${id}:${i}`;
           if (seen.has(key)) continue;
@@ -916,7 +1152,7 @@ async function scanOrphanNotes() {
         WIKI_LINK_RE.lastIndex = 0;
         let m;
         while ((m = WIKI_LINK_RE.exec(clean))) {
-          const target = resolve(String(m[1]).trim());
+          const target = resolve(wikiTarget(m[1]));
           if (!target || target === id) continue;
           if (!outLinks.has(id)) outLinks.set(id, new Set());
           outLinks.get(id).add(target);
@@ -997,7 +1233,7 @@ async function buildGraph() {
         WIKI_LINK_RE.lastIndex = 0;
         let m;
         while ((m = WIKI_LINK_RE.exec(clean))) {
-          const target = resolveTarget(m[1].trim());
+          const target = resolveTarget(wikiTarget(m[1]));
           if (!target || target === id) continue;
           edges.set(`${id}→${target}`, { source: id, target });
         }
@@ -1152,9 +1388,10 @@ async function applyWikiRules(rules) {
   const list = (rules || []).filter(([from, to]) => from && to && from !== to);
   if (!list.length) return { count: 0, touched: [] };
   const compiled = list.map(([from, to]) => ({
-    re: new RegExp(`\\[\\[\\s*${escapeRe(from)}\\s*\\]\\]`, 'g'),
+    // 末尾的 (#标题) 是可选的锚点：`[[老名#小节]]` 改名后要变成 `[[新名#小节]]`，锚点不能被吃掉
+    re: new RegExp(`\\[\\[\\s*${escapeRe(from)}\\s*(#[^\\]\\n]*)?\\]\\]`, 'g'),
     // 用函数返回，避免新名字里的 $& 之类被当成替换模式
-    to: `[[${to}]]`,
+    to: (anchor) => `[[${to}${anchor || ''}]]`,
   }));
 
   const files = [];
@@ -1188,9 +1425,9 @@ async function applyWikiRules(rules) {
     if (!text.includes('[[')) continue;
     let next = text;
     for (const r of compiled) {
-      next = next.replace(r.re, () => {
+      next = next.replace(r.re, (whole, anchor) => {
         count += 1;
-        return r.to;
+        return r.to(anchor);
       });
     }
     if (next === text) continue;
@@ -1242,6 +1479,118 @@ async function renameAsset(oldName, rawNew) {
   return { name: newName, replaced };
 }
 
+
+/* ------------------------------------------------------------------ *
+ *  附件图片尺寸：给预览里的 <img> 补 width/height，消掉滚动回流
+ *  （纯读文件头，不解码像素；PNG / JPEG / GIF / WebP / BMP / SVG）
+ * ------------------------------------------------------------------ */
+
+function imageDimsFromBuffer(buf) {
+  if (!buf || buf.length < 16) return null;
+  // PNG：IHDR 里固定 8 字节签名后是长度+类型，宽高在偏移 16 / 20（大端）
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    if (buf.length < 24) return null;
+    return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+  }
+  // GIF：逻辑屏幕宽高在 6 / 8（小端）
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) {
+    return { w: buf.readUInt16LE(6), h: buf.readUInt16LE(8) };
+  }
+  // BMP
+  if (buf[0] === 0x42 && buf[1] === 0x4d) {
+    return { w: Math.abs(buf.readInt32LE(18)), h: Math.abs(buf.readInt32LE(22)) };
+  }
+  // WebP：VP8 / VP8L / VP8X 三种块，宽高各有一套编码
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+    const kind = buf.toString('ascii', 12, 16);
+    if (kind === 'VP8X' && buf.length >= 30) {
+      return { w: 1 + buf.readUIntLE(24, 3), h: 1 + buf.readUIntLE(27, 3) };
+    }
+    if (kind === 'VP8 ' && buf.length >= 30) {
+      return { w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff };
+    }
+    if (kind === 'VP8L' && buf.length >= 25) {
+      const bits = buf.readUInt32LE(21);
+      return { w: (bits & 0x3fff) + 1, h: ((bits >> 14) & 0x3fff) + 1 };
+    }
+    return null;
+  }
+  // JPEG：扫 SOFn 段
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < buf.length) {
+      if (buf[i] !== 0xff) { i += 1; continue; }
+      const marker = buf[i + 1];
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+      const len = buf.readUInt16BE(i + 2);
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+      }
+      i += 2 + len;
+    }
+    return null;
+  }
+  return null;
+}
+
+function imageDimsFromSvg(text) {
+  const tag = /<svg[^>]*>/i.exec(text);
+  if (!tag) return null;
+  const head = tag[0];
+  const wAttr = /\swidth="([\d.]+)/.exec(head);
+  const hAttr = /\sheight="([\d.]+)/.exec(head);
+  if (wAttr && hAttr) return { w: Math.round(Number(wAttr[1])), h: Math.round(Number(hAttr[1])) };
+  const vb = /viewBox="([-\d.\s]+)"/i.exec(head);
+  if (vb) {
+    const parts = vb[1].trim().split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) return { w: Math.round(parts[2]), h: Math.round(parts[3]) };
+  }
+  return null;
+}
+
+const assetMetaCache = new Map(); // name → { mtime, size, w, h }
+
+/** 列出 assets 目录里图片的真实像素尺寸（按 name+mtime+size 缓存，重扫很便宜） */
+async function scanAssetMeta() {
+  let entries = [];
+  try { entries = await fsp.readdir(ASSETS_DIR, { withFileTypes: true }); } catch { return {}; }
+  const out = {};
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const name = entry.name;
+    if (!/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name)) continue;
+    const full = path.join(ASSETS_DIR, name);
+    let stat;
+    try { stat = await fsp.stat(full); } catch { continue; }
+    const cached = assetMetaCache.get(name);
+    if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size) {
+      out[name] = [cached.w, cached.h];
+      continue;
+    }
+    let dims = null;
+    try {
+      if (/\.svg$/i.test(name)) {
+        dims = imageDimsFromSvg(await fsp.readFile(full, 'utf8'));
+      } else {
+        const fh = await fsp.open(full, 'r');
+        try {
+          const buf = Buffer.alloc(65536);
+          const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+          dims = imageDimsFromBuffer(buf.subarray(0, bytesRead));
+        } finally {
+          await fh.close();
+        }
+      }
+    } catch { dims = null; }
+    if (dims && dims.w > 0 && dims.h > 0) {
+      assetMetaCache.set(name, { mtime: stat.mtimeMs, size: stat.size, w: dims.w, h: dims.h });
+      out[name] = [dims.w, dims.h];
+    } else {
+      assetMetaCache.delete(name);
+    }
+  }
+  return out;
+}
 
 async function assetStats() {
   let files = 0;
@@ -2035,6 +2384,15 @@ async function handleApi(req, res, url) {
     }
   }
 
+  // 附件图片尺寸表：预览渲染时给 <img> 补 width/height，避免图片加载完页面跳一下
+  if (route === '/api/assets/meta' && req.method === 'GET') {
+    try {
+      return sendJson(res, 200, await scanAssetMeta());
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
+    }
+  }
+
   // 附件改名（保留扩展名），并把全库引用一并替换
   if (route === '/api/assets/rename' && req.method === 'POST') {
     const body = await readBody(req);
@@ -2583,6 +2941,8 @@ if (require.main === module) {
     startWatcher();
     // 延后片刻再后台预热，先把窗口 / 首屏放出去
     setTimeout(() => { warmupCache(); }, 300);
+    // 启动时清一次历史版本（超过全库上限就按最老优先删）
+    setTimeout(() => { pruneHistoryGlobal({ force: true }).catch(() => {}); }, 1200);
   });
 }
 
@@ -2602,9 +2962,15 @@ module.exports = {
   replaceAssetRefs,
   renameAsset,
   sniffAsset,
+  // 附件图片尺寸 / 历史版本清理
+  imageDimsFromBuffer,
+  imageDimsFromSvg,
+  scanAssetMeta,
+  pruneHistoryGlobal,
   // 双链
   applyWikiRules,
   replaceWikiLinks,
+  wikiTarget,
   // 笔记操作（测试里直接调，验证磁盘结果）
   listNotes,
   readNote,
@@ -2620,6 +2986,10 @@ module.exports = {
   scanBacklinks,
   scanMentions,
   scanOrphanNotes,
+  // 搜索（语法解析与全文检索）
+  searchNotes,
+  parseSearchQuery,
+  parseTimeBoundary,
   // 打包
   buildZip,
   // 实时事件（测试里验证 fs.watch → SSE 链路）
