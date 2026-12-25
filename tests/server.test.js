@@ -718,3 +718,122 @@ test('改名同步双链：[[老名#小节]] 保留锚点', async () => {
   assert.ok(text.includes('[[丙笔记#第三节]]'), `锚点应保留，实际：${text}`);
   assert.ok(text.includes('[[丙笔记]]'));
 });
+
+/* ------------------------------------------------------------------ *
+ *  导入备份 zip（还原）
+ * ------------------------------------------------------------------ */
+
+/** 造一个 DEFLATE 压缩的 zip（只为验证解包路径；本程序自己不检查 CRC） */
+function makeDeflateZip(files) {
+  const zlib = require('node:zlib');
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = Buffer.from(f.name, 'utf8');
+    const raw = Buffer.from(f.data);
+    const comp = zlib.deflateRawSync(raw);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(0, 14);
+    local.writeUInt32LE(comp.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    locals.push(local, name, comp);
+
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0x0800, 8);
+    cd.writeUInt16LE(8, 10);
+    cd.writeUInt32LE(0, 16);
+    cd.writeUInt32LE(comp.length, 20);
+    cd.writeUInt32LE(raw.length, 24);
+    cd.writeUInt16LE(name.length, 28);
+    cd.writeUInt32LE(offset, 42);
+    centrals.push(cd, name);
+    offset += 30 + name.length + comp.length;
+  }
+  const cdBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cdBuf, eocd]);
+}
+
+test('导入备份：能解 DEFLATE 压缩的 zip（资源管理器重新压过的也能认）', async () => {
+  const zip = makeDeflateZip([
+    { name: 'notes/解压库/甲.md', data: '# 甲\n\n正文甲\n' },
+    { name: 'notes/解压库/乙.md', data: '# 乙\n\n正文乙\n' },
+  ]);
+  const res = await srv.restoreBackupZip(zip, { mode: 'skip' });
+  assert.strictEqual(res.notes.added, 2);
+  assert.strictEqual(readFile('解压库/甲'), '# 甲\n\n正文甲\n');
+  assert.strictEqual(readFile('解压库/乙'), '# 乙\n\n正文乙\n');
+});
+
+test('导入备份：同名笔记三种策略（跳过 / 保留两份 / 覆盖进历史）', async () => {
+  write('冲突库/同名', '# 旧内容\n\n磁盘上的版本\n');
+  const zip = Buffer.from(srv.buildZip([
+    { name: 'notes/冲突库/同名.md', data: Buffer.from('# 新内容\n\n备份里的版本\n') },
+    { name: 'notes/冲突库/全新.md', data: Buffer.from('# 全新\n') },
+  ]));
+
+  const dry = await srv.restoreBackupZip(zip, { mode: 'skip', dry: true });
+  assert.strictEqual(dry.notes.added, 1);
+  assert.strictEqual(dry.notes.skipped, 1);
+  assert.deepStrictEqual(dry.conflicts, ['冲突库/同名']);
+  assert.strictEqual(exists('冲突库/全新'), false, 'dry 不应落盘');
+
+  const skipped = await srv.restoreBackupZip(zip, { mode: 'skip' });
+  assert.strictEqual(skipped.notes.added, 1);
+  assert.strictEqual(readFile('冲突库/同名'), '# 旧内容\n\n磁盘上的版本\n');
+  assert.ok(exists('冲突库/全新'));
+
+  const renamed = await srv.restoreBackupZip(zip, { mode: 'rename' });
+  assert.strictEqual(renamed.notes.renamed, 2, '同名 + 上一步刚导入的「全新」都算已存在');
+  assert.strictEqual(readFile('冲突库/同名（导入）'), '# 新内容\n\n备份里的版本\n');
+  assert.strictEqual(readFile('冲突库/同名'), '# 旧内容\n\n磁盘上的版本\n', '原名不能被改动');
+  const again = await srv.restoreBackupZip(zip, { mode: 'rename' });
+  assert.strictEqual(again.notes.renamed, 2);
+  assert.ok(exists('冲突库/同名（导入2）'), '第二次导入应顺延到下个后缀');
+
+  const over = await srv.restoreBackupZip(zip, { mode: 'overwrite' });
+  assert.strictEqual(over.notes.overwritten, 2);
+  assert.strictEqual(readFile('冲突库/同名'), '# 新内容\n\n备份里的版本\n');
+  const histDir = path.join(NOTES, '.history', '冲突库_同名');
+  const hist = fs.existsSync(histDir) ? fs.readdirSync(histDir) : [];
+  assert.ok(hist.length >= 1, '覆盖前应留一份历史版本');
+});
+
+test('导入备份：附件按内容去重、越界路径一律不落盘', async () => {
+  write('附件库/图', '# 图\n\n![x](assets/abc.png)\n');
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489', 'hex');
+  const zip = Buffer.from(srv.buildZip([
+    { name: 'notes/assets/abc.png', data: png },
+    { name: 'notes/../../逃逸.md', data: Buffer.from('# 逃逸\n') },
+    { name: 'notes/../逃逸2.md', data: Buffer.from('# 逃逸2\n') },
+    { name: 'manifest.json', data: Buffer.from('{"noteCount":1}') },
+  ]));
+  const res = await srv.restoreBackupZip(zip, { mode: 'skip' });
+  assert.strictEqual(res.assets.added, 1);
+  assert.ok(fs.existsSync(path.join(srv.ASSETS_DIR, 'abc.png')));
+  assert.strictEqual(exists('逃逸'), false);
+  assert.strictEqual(exists('逃逸2'), false);
+  assert.strictEqual(fs.existsSync(path.join(NOTES, '..', '逃逸.md')), false);
+
+  const same = await srv.restoreBackupZip(zip, { mode: 'skip' });
+  assert.strictEqual(same.assets.added, 0);
+  assert.strictEqual(same.assets.skipped, 1, '内容相同的附件应跳过');
+});
+
+test('导入备份：不是 zip 的文件给出明确报错', async () => {
+  await assert.rejects(() => srv.restoreBackupZip(Buffer.from('hello world'), {}), /不是有效的 zip/);
+});

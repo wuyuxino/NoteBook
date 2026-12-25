@@ -472,3 +472,165 @@ async function downloadBackup() {
     toast(err.message || '备份失败', true);
   }
 }
+
+/* ------------------------------------------------------------------ *
+ *  导入备份 zip：选文件 → 服务端干跑预览 → 选冲突策略 → 真正写入
+ * ------------------------------------------------------------------ */
+
+let restoreFile = null;
+let restoreEls = null;
+
+function fmtBytes(n) {
+  const v = Number(n) || 0;
+  if (v < 1024) return `${v} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+  return `${(v / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function restoreModal() {
+  if (restoreEls) return restoreEls;
+  const mask = document.getElementById('restore');
+  if (!mask) return null;
+  restoreEls = {
+    mask,
+    file: document.getElementById('restore-file'),
+    summary: document.getElementById('restore-summary'),
+    conflict: document.getElementById('restore-conflict'),
+    modes: document.getElementById('restore-modes'),
+    apply: document.getElementById('restore-apply'),
+    cancel: document.getElementById('restore-cancel'),
+    input: document.getElementById('restore-file-input'),
+  };
+  return restoreEls;
+}
+
+function pickBackupZip() {
+  const ui = restoreModal();
+  if (!ui) { toast('导入弹窗没加载出来', true); return; }
+  ui.input.value = '';
+  ui.input.click();
+}
+
+function restoreMode() {
+  const ui = restoreModal();
+  const picked = ui.mask.querySelector('input[name="restore-mode"]:checked');
+  return picked ? picked.value : 'skip';
+}
+
+async function previewBackupZip(file) {
+  const ui = restoreModal();
+  restoreFile = file;
+  ui.file.textContent = `${file.name} · ${fmtBytes(file.size)}`;
+  ui.summary.textContent = '正在读取备份…';
+  ui.apply.disabled = true;
+  ui.modes.hidden = true;
+  ui.conflict.hidden = true;
+  ui.mask.hidden = false;
+  try {
+    const data = await api(`/api/restore?dry=1&mode=skip`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip' },
+      body: file,
+    }, 120000);
+    const total = (data.manifest && data.manifest.noteCount) || 0;
+    const newNotes = data.notes.added;
+    const conflictCount = data.notes.skipped;
+    const rows = [
+      `备份里共 ${data.files} 个条目`,
+      total ? `（导出时 ${total} 篇笔记）` : '',
+      `：新增 ${newNotes} 篇`,
+      conflictCount ? `，${conflictCount} 篇同名` : '',
+      `，附件新增 ${data.assets.added} 个`,
+      data.notes.invalid ? `，${data.notes.invalid} 个文件名不合法已跳过` : '',
+    ];
+    ui.summary.textContent = rows.filter(Boolean).join('');
+    if (conflictCount) {
+      ui.conflict.hidden = false;
+      const head = document.createElement('div');
+      head.className = 'restore-conflict-head';
+      head.textContent = '同名的笔记（默认原样保留）：';
+      const list = document.createElement('div');
+      list.className = 'restore-conflict-list';
+      for (const id of data.conflicts) {
+        const chip = document.createElement('span');
+        chip.className = 'restore-conflict-chip';
+        chip.textContent = id;
+        list.appendChild(chip);
+      }
+      if (conflictCount > data.conflicts.length) {
+        const more = document.createElement('span');
+        more.className = 'restore-conflict-chip restore-conflict-more';
+        more.textContent = `…另 ${conflictCount - data.conflicts.length} 篇`;
+        list.appendChild(more);
+      }
+      ui.conflict.textContent = '';
+      ui.conflict.append(head, list);
+      ui.modes.hidden = false;
+    }
+    ui.apply.disabled = newNotes === 0 && data.assets.added === 0 && !conflictCount;
+    ui.apply.textContent = '开始导入';
+  } catch (err) {
+    ui.summary.textContent = `读不了这个备份：${err.message || '未知错误'}`;
+    ui.apply.disabled = true;
+  }
+}
+
+async function runRestore() {
+  const ui = restoreModal();
+  if (!restoreFile) return;
+  const mode = restoreMode();
+  ui.apply.disabled = true;
+  ui.apply.textContent = '导入中…';
+  try {
+    const data = await api(`/api/restore?mode=${encodeURIComponent(mode)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip' },
+      body: restoreFile,
+    }, 300000);
+    const n = data.notes;
+    const parts = [];
+    if (n.added) parts.push(`新增 ${n.added} 篇`);
+    if (n.renamed) parts.push(`另存 ${n.renamed} 篇`);
+    if (n.overwritten) parts.push(`覆盖 ${n.overwritten} 篇`);
+    if (n.skipped) parts.push(`跳过 ${n.skipped} 篇`);
+    if (data.assets.added || data.assets.renamed) parts.push(`附件 +${data.assets.added + data.assets.renamed}`);
+    ui.mask.hidden = true;
+    restoreFile = null;
+    toast(`导入完成：${parts.join('，') || '没有变化'}`);
+    await refreshNotes();
+    if (state.currentId) {
+      try { await openNote(state.currentId); } catch { /* 当前笔记可能就在备份里被换掉了 */ }
+    }
+  } catch (err) {
+    ui.apply.disabled = false;
+    ui.apply.textContent = '开始导入';
+    ui.summary.textContent = `导入失败：${err.message || '未知错误'}`;
+    toast(err.message || '导入失败', true);
+  }
+}
+
+(function initRestore() {
+  const ui = restoreModal();
+  if (!ui) return;
+  ui.input.addEventListener('change', () => {
+    const file = ui.input.files && ui.input.files[0];
+    if (file) previewBackupZip(file).catch((err) => toast(err.message, true));
+  });
+  ui.apply.addEventListener('click', runRestore);
+  ui.cancel.addEventListener('click', () => {
+    ui.mask.hidden = true;
+    restoreFile = null;
+  });
+  ui.mask.addEventListener('click', (event) => {
+    if (event.target === ui.mask) {
+      ui.mask.hidden = true;
+      restoreFile = null;
+    }
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !ui.mask.hidden) {
+      ui.mask.hidden = true;
+      restoreFile = null;
+    }
+  });
+})();

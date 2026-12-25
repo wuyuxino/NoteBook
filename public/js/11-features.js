@@ -921,6 +921,7 @@ const PALETTE_COMMANDS = [
   { name: '导出 Markdown', hint: '原始 .md 文件', run: () => exportMarkdown() },
   { name: '导出 HTML', hint: '单文件、带样式', run: () => exportHtml() },
   { name: '整库备份（zip）', hint: '全部笔记 + 附件', run: () => downloadBackup() },
+  { name: '导入备份（还原 zip）', hint: '从备份包还原，可选同名怎么处理', run: () => pickBackupZip() },
   { name: '对齐当前表格', hint: '把竖线排整齐', run: () => { if (alignTableAt(el.editor.selectionStart)) { markEdited(); toast('表格已对齐'); } else toast('光标不在表格里，或本来就已经对齐'); } },
   { name: '优化排版（整篇）', hint: '先看 diff 再应用', run: () => openTidy() },
   { name: '撤销', hint: '作用在编辑器 · Ctrl+Z', run: () => { el.editor.focus(); document.execCommand('undo'); } },

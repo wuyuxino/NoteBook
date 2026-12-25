@@ -436,6 +436,8 @@ el.exportMenu.addEventListener('click', (event) => {
     exportMarkdown();
   } else if (btn.dataset.export === 'backup') {
     downloadBackup();
+  } else if (btn.dataset.export === 'restore') {
+    pickBackupZip();
   } else {
     renderPreview(true);
     setTimeout(() => window.print(), 80);

@@ -14,6 +14,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { exec, execFile } = require('child_process');
 
 const ROOT = __dirname;
@@ -2115,6 +2116,214 @@ async function collectBackupEntries() {
 }
 
 /* ------------------------------------------------------------------ *
+ *  零依赖 ZIP 解包（导入备份用）
+ *  支持 STORE(0) 与 DEFLATE(8)，拒绝 Zip64；只读不改磁盘。
+ * ------------------------------------------------------------------ */
+
+const RESTORE_MAX_ENTRIES = 20000;
+const RESTORE_MAX_BYTES = 512 * 1024 * 1024;
+
+function findEocd(buf) {
+  const stop = Math.max(0, buf.length - 65557);
+  for (let i = buf.length - 22; i >= stop; i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) return i;
+  }
+  return -1;
+}
+
+function readZip(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 22) throw new Error('不是有效的 zip 文件');
+  const eocd = findEocd(buf);
+  if (eocd < 0) throw new Error('不是有效的 zip（找不到目录结尾标记）');
+  const count = buf.readUInt16LE(eocd + 10);
+  const cdSize = buf.readUInt32LE(eocd + 12);
+  const cdOffset = buf.readUInt32LE(eocd + 16);
+  if (count === 0xffff || cdOffset === 0xffffffff || cdSize === 0xffffffff) {
+    throw new Error('暂不支持 Zip64，请用 NoteBook 导出的备份');
+  }
+  if (count > RESTORE_MAX_ENTRIES) throw new Error(`条目太多（${count}），超过 ${RESTORE_MAX_ENTRIES} 上限`);
+  if (cdOffset + cdSize > buf.length) throw new Error('zip 目录越界，文件可能已损坏');
+
+  const files = [];
+  let p = cdOffset;
+  for (let i = 0; i < count; i += 1) {
+    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw new Error('zip 目录项损坏');
+    const flags = buf.readUInt16LE(p + 8);
+    const method = buf.readUInt16LE(p + 10);
+    const csize = buf.readUInt32LE(p + 20);
+    const usize = buf.readUInt32LE(p + 24);
+    const nameLen = buf.readUInt16LE(p + 28);
+    const extraLen = buf.readUInt16LE(p + 30);
+    const cmtLen = buf.readUInt16LE(p + 32);
+    const localOff = buf.readUInt32LE(p + 42);
+    const name = buf.toString('utf8', p + 46, p + 46 + nameLen).replace(/\\/g, '/');
+    p += 46 + nameLen + extraLen + cmtLen;
+
+    if (flags & 0x0001) throw new Error('不支持加密的 zip');
+    if (name.endsWith('/')) continue;                 // 目录项
+    if (localOff + 30 > buf.length || buf.readUInt32LE(localOff) !== 0x04034b50) {
+      throw new Error(`zip 局部头损坏：${name}`);
+    }
+    const start = localOff + 30 + buf.readUInt16LE(localOff + 26) + buf.readUInt16LE(localOff + 28);
+    if (start + csize > buf.length) throw new Error(`zip 数据越界：${name}`);
+    const raw = buf.subarray(start, start + csize);
+    let data;
+    if (method === 0) data = raw;
+    else if (method === 8) {
+      try {
+        data = zlib.inflateRawSync(raw, { maxOutputLength: usize + 1024 });
+      } catch (err) {
+        throw new Error(`解压失败：${name}（${err.message}）`);
+      }
+    } else continue;                                   // 其它压缩方式直接跳过
+    files.push({ name, data });
+  }
+  return files;
+}
+
+/** 备份条目名 → { kind, id } ；不认识的返回 null */
+function classifyBackupName(rawName) {
+  let name = String(rawName || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!name || name.endsWith('/')) return null;
+  const segs = name.split('/');
+  if (segs.some((s) => !s || s.startsWith('.') || s === '__MACOSX')) return null;
+  if (segs[0] === 'notes') name = segs.slice(1).join('/');
+  if (!name) return null;
+  if (name === 'manifest.json' || name.toLowerCase() === 'desktop.ini' || name === 'Thumbs.db') return null;
+  if (name.startsWith('assets/')) {
+    const asset = name.slice('assets/'.length);
+    if (!asset || asset.includes('/')) return { kind: 'asset-invalid', name: asset };
+    return { kind: 'asset', name: asset };
+  }
+  if (!name.toLowerCase().endsWith('.md')) return { kind: 'other', name };
+  const id = normalizeId(name.slice(0, -3));
+  if (!id) return { kind: 'note-invalid', name };
+  return { kind: 'note', id };
+}
+
+/** 覆盖前把磁盘上的旧版本塞进 .history，导入覆盖也能回退 */
+async function archiveBeforeImport(id) {
+  let cur;
+  try { cur = await fsp.readFile(notePath(id), 'utf8'); } catch { return; }
+  if (!cur.trim()) return;
+  const dir = historyDir(id);
+  await fsp.mkdir(dir, { recursive: true });
+  const base = `${localStamp(new Date())}-导入前`;
+  let file = `${base}.md`;
+  let i = 1;
+  while (fs.existsSync(path.join(dir, file))) { i += 1; file = `${base}-${i}.md`; }
+  await fsp.writeFile(path.join(dir, file), cur, 'utf8');
+}
+
+/** 同名笔记的「保留两份」名字：A → A（导入） → A（导入2） */
+function importedName(id, n) {
+  const idx = id.lastIndexOf('/');
+  const dir = idx >= 0 ? id.slice(0, idx + 1) : '';
+  const base = idx >= 0 ? id.slice(idx + 1) : id;
+  const suffix = n === 1 ? '（导入）' : `（导入${n}）`;
+  return normalizeId(`${dir}${base}${suffix}`);
+}
+
+/**
+ * 从备份 zip 还原：mode = skip | rename | overwrite，dry=true 只统计不落盘。
+ */
+async function restoreBackupZip(buf, { mode = 'skip', dry = false } = {}) {
+  if (!['skip', 'rename', 'overwrite'].includes(mode)) mode = 'skip';
+  const files = readZip(buf);
+  const result = {
+    mode,
+    dry,
+    files: files.length,
+    notes: { added: 0, renamed: 0, overwritten: 0, skipped: 0, invalid: 0 },
+    assets: { added: 0, renamed: 0, skipped: 0 },
+    conflicts: [],
+    manifest: null,
+    bytes: 0,
+  };
+  if (files.reduce((s, f) => s + f.data.length, 0) > RESTORE_MAX_BYTES) {
+    throw new Error('备份解包后超过 512MB，请分批导入');
+  }
+
+  const touched = new Set();
+  for (const file of files) {
+    if (file.name === 'manifest.json' && !result.manifest) {
+      try { result.manifest = JSON.parse(file.data.toString('utf8')); } catch { /* 忽略坏 manifest */ }
+      continue;
+    }
+    const hit = classifyBackupName(file.name);
+    if (!hit) continue;
+
+    if (hit.kind === 'note-invalid') { result.notes.invalid += 1; continue; }
+    if (hit.kind === 'asset-invalid') { continue; }   // 附件目录里夹子目录，不认识就跳过
+    if (hit.kind === 'other') continue;
+
+    if (hit.kind === 'asset') {
+      const name = path.basename(hit.name);
+      if (!name || name.startsWith('.') || /[\\/]/.test(name)) continue;
+      const full = path.join(ASSETS_DIR, name);
+      if (fs.existsSync(full)) {
+        let same = false;
+        try { same = Buffer.compare(await fsp.readFile(full), file.data) === 0; } catch { /* 读不到就当不同 */ }
+        if (same) { result.assets.skipped += 1; continue; }
+        // 同名不同内容：加后缀，别覆盖已有附件（可能被别的笔记引用）
+        const ext = path.extname(name);
+        const stem = name.slice(0, name.length - ext.length);
+        let n = 2;
+        let alt = `${stem}-${n}${ext}`;
+        while (fs.existsSync(path.join(ASSETS_DIR, alt))) { n += 1; alt = `${stem}-${n}${ext}`; }
+        if (!dry) await fsp.mkdir(ASSETS_DIR, { recursive: true });
+        if (!dry) await fsp.writeFile(path.join(ASSETS_DIR, alt), file.data);
+        result.assets.renamed += 1;
+        continue;
+      }
+      if (!dry) {
+        await fsp.mkdir(ASSETS_DIR, { recursive: true });
+        await fsp.writeFile(full, file.data);
+      }
+      result.assets.added += 1;
+      result.bytes += file.data.length;
+      continue;
+    }
+
+    // 笔记
+    const id = hit.id;
+    if (touched.has(id)) { result.notes.skipped += 1; continue; }
+    touched.add(id);
+    const exists = fs.existsSync(notePath(id));
+    if (!exists) {
+      if (!dry) await writeNote(id, file.data.toString('utf8'));
+      result.notes.added += 1;
+      result.bytes += file.data.length;
+      continue;
+    }
+    if (result.conflicts.length < 30) result.conflicts.push(id);
+    if (mode === 'skip') { result.notes.skipped += 1; continue; }
+    if (mode === 'overwrite') {
+      if (!dry) {
+        await archiveBeforeImport(id);
+        await writeNote(id, file.data.toString('utf8'));
+      }
+      result.notes.overwritten += 1;
+      continue;
+    }
+    // rename：保留两份
+    let n = 1;
+    let alt = importedName(id, n);
+    while (!alt || fs.existsSync(notePath(alt))) { n += 1; alt = importedName(id, n); }
+    if (!dry) await writeNote(alt, file.data.toString('utf8'));
+    result.notes.renamed += 1;
+  }
+
+  if (!dry) {
+    invalidateAllNotes();
+    if (result.notes.added || result.notes.renamed || result.notes.overwritten) {
+      readOrder().catch(() => {});
+    }
+  }
+  return result;
+}
+
+/* ------------------------------------------------------------------ *
  *  HTTP 工具
  * ------------------------------------------------------------------ */
 
@@ -2176,6 +2385,8 @@ function readRawBody(req, limit = MAX_ASSET_BYTES) {
 /* ------------------------------------------------------------------ *
  *  接口
  * ------------------------------------------------------------------ */
+
+let restoreRunning = false;   // 导入备份期间挡住并发请求，避免两次导入互相覆盖
 
 async function handleApi(req, res, url) {
   const route = url.pathname;
@@ -2280,6 +2491,28 @@ async function handleApi(req, res, url) {
       log(`整库备份导出：${entries.length - 1} 个文件，${(zip.length / 1024).toFixed(1)} KB`);
     } catch (err) {
       return sendJson(res, 500, { error: err.message });
+    }
+  }
+
+  // 整库还原：上传备份 zip；?dry=1 只预览，?mode=skip|rename|overwrite 决定同名笔记怎么处理
+  if (route === '/api/restore' && req.method === 'POST') {
+    if (restoreRunning) return sendJson(res, 409, { error: '上一次导入还没结束，稍等一下' });
+    restoreRunning = true;
+    try {
+      const dry = url.searchParams.get('dry') === '1';
+      const mode = String(url.searchParams.get('mode') || 'skip');
+      const buf = await readRawBody(req, RESTORE_MAX_BYTES);
+      if (!buf.length) return sendJson(res, 400, { error: '没有收到文件内容' });
+      const result = await restoreBackupZip(buf, { mode, dry });
+      if (!dry) {
+        const n = result.notes;
+        log(`整库导入(${mode})：新增 ${n.added} / 保留两份 ${n.renamed} / 覆盖 ${n.overwritten} / 跳过 ${n.skipped}；附件 +${result.assets.added}`);
+      }
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message || '导入失败' });
+    } finally {
+      restoreRunning = false;
     }
   }
 
@@ -2992,6 +3225,10 @@ module.exports = {
   parseTimeBoundary,
   // 打包
   buildZip,
+  // 打包还原（导入备份）
+  readZip,
+  restoreBackupZip,
+  classifyBackupName,
   // 实时事件（测试里验证 fs.watch → SSE 链路）
   noteIdFromWatchName,
   startWatcher,
