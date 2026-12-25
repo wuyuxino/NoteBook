@@ -917,6 +917,56 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
       assert.equal(r.inView, true, '高亮项应被滚进菜单可视区');
     });
 
+    await t.test('上标 / 下标：工具条包裹 + 预览渲染（化学式）', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const target = state.notes.find((n) => /冒烟笔记/.test(n.id));
+        if (target && state.currentId !== target.id) await openNote(target.id);
+        const ed = el.editor;
+        const backup = ed.value;
+        ed.focus();
+        ed.value = '水和氧气：H2O 与 O2';
+        markEdited();
+        await wait(60);
+
+        // 选中 H2O 里的 2 → 走插入菜单那条路（runInsert），和工具栏按钮同一个入口
+        let i = ed.value.indexOf('H2O') + 1;
+        ed.setSelectionRange(i, i + 1);
+        runInsert('sub');
+        await wait(40);
+        const afterSub = ed.value;
+
+        // 选中 O2 里的 2 → 走选区浮条那条路（runFmt）
+        i = ed.value.indexOf('O2') + 1;
+        ed.setSelectionRange(i, i + 1);
+        runFmt('sup');
+        await wait(40);
+        const afterSup = ed.value;
+
+        const html = inlineMd(afterSup, 1);
+        const barActs = [...fmtBar.querySelectorAll('button[data-act]')].map((b) => b.dataset.act);
+        const menuItems = [...document.querySelectorAll('#insert-menu [data-insert]')].map((b) => b.dataset.insert);
+
+        ed.value = backup;
+        markEdited();
+        return {
+          afterSub, afterSup,
+          hasSubTag: /<sub>2<\\/sub>/.test(html),
+          hasSupTag: /<sup>2<\\/sup>/.test(html),
+          barActs,
+          menuItems,
+          plain: /<sub>|<sup>/.test(inlineMd('普通 2 号文字：2-3', 1)),
+        };
+      })()`);
+      assert.ok(r.afterSub.includes('H~2~O'), `下标应包成 ~2~，实际：${r.afterSub}`);
+      assert.ok(r.afterSup.includes('O^2^'), `上标应包成 ^2^，实际：${r.afterSup}`);
+      assert.equal(r.hasSubTag, true, '预览应把 ~2~ 渲成 <sub>');
+      assert.equal(r.hasSupTag, true, '预览应把 ^2^ 渲成 <sup>');
+      assert.ok(r.barActs.includes('sup') && r.barActs.includes('sub'), '选区浮条应有上标 / 下标按钮');
+      assert.ok(r.menuItems.includes('sup') && r.menuItems.includes('sub'), '插入菜单应有上标 / 下标');
+      assert.equal(r.plain, false, '普通数字不能被误渲成上下标');
+    });
+
     await t.test('未捕获异常会被记进 __nbErrors 并弹提示', async () => {
       const r = await evalJson(client, `(async () => {
         const before = window.__nbErrors.length;

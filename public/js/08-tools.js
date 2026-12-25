@@ -18,6 +18,8 @@ function runInsert(kind) {
   if (kind === 'bold') { wrapSelection('**', '**', '加粗文字'); return; }
   if (kind === 'italic') { wrapSelection('*', '*', '斜体文字'); return; }
   if (kind === 'code') { wrapSelection('`', '`', '代码'); return; }
+  if (kind === 'sup') { wrapSelection('^', '^', '2'); return; }
+  if (kind === 'sub') { wrapSelection('~', '~', '2'); return; }
   if (kind === 'link') { insertLink(); return; }
   if (kind === 'mermaid') {
     const list = MERMAID_TEMPLATES;
@@ -1278,6 +1280,8 @@ const FMT_BUTTONS = [
   { act: 'strike', label: 'S', cls: 'fmt-s', title: '删除线 ~~文字~~' },
   { act: 'mark', label: 'H', cls: '', title: '高亮 ==文字==' },
   { act: 'code', label: '</>', cls: 'fmt-code', title: '行内代码' },
+  { act: 'sup', label: 'x²', cls: 'fmt-sup', title: '上标 ^文字^（化学式、幂次）' },
+  { act: 'sub', label: 'x₂', cls: 'fmt-sub', title: '下标 ~文字~（化学式 H~2~O）' },
   { sep: true },
   { act: 'link', label: '链接', cls: '', title: '插入链接 Ctrl+K' },
   { act: 'color', label: '颜色', cls: '', title: '文字色 / 底色' },
@@ -1370,6 +1374,8 @@ function runFmt(act) {
   else if (act === 'strike') wrapSelection('~~', '~~', '删除线');
   else if (act === 'mark') wrapSelection('==', '==', '高亮');
   else if (act === 'code') wrapSelection('`', '`', '代码');
+  else if (act === 'sup') wrapSelection('^', '^', '2');
+  else if (act === 'sub') wrapSelection('~', '~', '2');
   else if (act === 'link') insertLink();
   else if (act === 'color') { openColorPanel(); return; }
   hideFmtBar();
@@ -1581,6 +1587,8 @@ const SLASH_MENU = [
 
   { label: '公式块', g: '公式与标记', k: 'math latex 公式 数学 gongshi', act: () => runInsert('mathblock') },
   { label: '行内公式', g: '公式与标记', k: 'inline math 行内公式 公式', act: () => runInsert('math') },
+  { label: '上标', g: '公式与标记', k: 'sup 上标 角标 指数 次方 化学式 x2', act: () => runInsert('sup') },
+  { label: '下标', g: '公式与标记', k: 'sub 下标 角标 化学式 h2o', act: () => runInsert('sub') },
   { label: '脚注', g: '公式与标记', k: 'footnote 脚注 jiaozhu', act: () => runInsert('footnote') },
   { label: '高亮块', g: '公式与标记', k: 'callout 高亮 提示 强调 alert', act: () => runInsert('callout') },
   { label: '折叠块', g: '公式与标记', k: 'fold 折叠 收起 详情', act: () => runInsert('fold') },
