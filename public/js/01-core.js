@@ -185,6 +185,9 @@ function toggleStar(id) {
   if (state.stars.has(id)) state.stars.delete(id);
   else state.stars.add(id);
   persistStars();
+  // 一处改完，所有显示同一篇的地方（左侧列表 / 抽屉 / 收藏抽屉）一起同步，
+  // 以前是各处理各的，抽屉里取消收藏后左侧那行还是「已收藏」的样子
+  if (typeof syncStarUI === 'function') syncStarUI(id);
 }
 
 const state = {

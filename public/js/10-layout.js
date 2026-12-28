@@ -146,6 +146,8 @@ function applyTheme(theme) {
   document.documentElement.dataset.theme = safe;
   localStorage.setItem(LS.theme, safe);
   syncThemeButton();
+  // 底栏的主题浮层里打勾的那一项要跟着换（浮层在 09-extras 里，没加载就跳过）
+  try { if (typeof window.nbThemeSync === 'function') window.nbThemeSync(); } catch { /* 忽略 */ }
   // 流程图是用主题色画成 SVG 的，换主题要重画一次
   if (state.currentId) {
     window.mermaidReady = false;

@@ -450,15 +450,160 @@ document.addEventListener('click', (event) => {
   }
 });
 
-el.btnTheme.addEventListener('click', () => {
-  applyTheme(nextTheme());
-});
+/* 主题：点一下开三选一浮层（以前是盲循环，看不见当前是哪个 / 下一个是谁） */
+const themeMenu = document.getElementById('theme-menu');
+function syncThemeMenu() {
+  if (!themeMenu) return;
+  const cur = document.documentElement.dataset.theme || 'dark';
+  themeMenu.querySelectorAll('[data-theme-pick]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.themePick === cur);
+  });
+}
+function setThemeMenu(on) {
+  if (!themeMenu) return;
+  themeMenu.hidden = !on;
+  el.btnTheme.classList.toggle('on', on);
+  el.btnTheme.setAttribute('aria-expanded', on ? 'true' : 'false');
+  if (on) syncThemeMenu();
+}
+if (themeMenu) {
+  el.btnTheme.setAttribute('aria-haspopup', 'true');
+  el.btnTheme.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setThemeMenu(themeMenu.hidden);
+  });
+  themeMenu.addEventListener('click', (event) => {
+    const pick = event.target.closest('[data-theme-pick]');
+    if (!pick) return;
+    applyTheme(pick.dataset.themePick);
+    syncThemeMenu();
+    setTimeout(() => setThemeMenu(false), 0);
+  });
+  document.addEventListener('click', (event) => {
+    if (!themeMenu.hidden && !event.target.closest('.sidebar-foot')) setThemeMenu(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !themeMenu.hidden) setThemeMenu(false);
+  });
+  window.nbThemeSync = syncThemeMenu;
+  syncThemeMenu();
+} else {
+  el.btnTheme.addEventListener('click', () => {
+    applyTheme(nextTheme());
+  });
+}
 
 if (el.btnCompact) {
   el.btnCompact.addEventListener('click', () => {
     applyCompact(!document.body.classList.contains('compact-list'));
   });
 }
+
+/* 搜索语法：输入框右侧的 ？ —— 常驻会让搜索框变吵，所以只在 hover / 聚焦时露出来 */
+const btnSearchHelp = document.getElementById('search-help');
+const searchHelpMenu = document.getElementById('search-help-menu');
+if (btnSearchHelp && searchHelpMenu) {
+  const setHelp = (on) => {
+    searchHelpMenu.hidden = !on;
+    btnSearchHelp.setAttribute('aria-expanded', on ? 'true' : 'false');
+  };
+  btnSearchHelp.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setHelp(searchHelpMenu.hidden);
+  });
+  // 点某一条语法 = 把这段骨架写进搜索框并聚焦，省得照着抄
+  searchHelpMenu.addEventListener('click', (event) => {
+    const row = event.target.closest('[data-help]');
+    if (!row) return;
+    const map = {
+      tag: 'tag:', path: 'path:', title: 'title:', date: 'after:', has: 'has:image', orphan: 'orphan:', quote: '""',
+    };
+    const seed = map[row.dataset.help] || '';
+    el.search.value = (el.search.value.trim() ? el.search.value.trim() + ' ' : '') + seed;
+    el.search.focus();
+    el.search.setSelectionRange(el.search.value.length, el.search.value.length);
+    setTimeout(() => setHelp(false), 0);
+  });
+  document.addEventListener('click', (event) => {
+    if (searchHelpMenu.hidden) return;
+    if (event.target.closest('#search-help-menu') || event.target.closest('#search-help')) return;
+    setHelp(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !searchHelpMenu.hidden) setHelp(false);
+  });
+}
+
+/* 状态栏：左边补「行 x，列 y」，右边补一个保存状态点（脏 / 存盘中 / 已保存） */
+(function initStatusExtra() {
+  const posEl = document.getElementById('cursor-pos');
+  const dotEl = document.getElementById('save-dot');
+  const ed = document.getElementById('editor');
+  const paintPos = () => {
+    if (!posEl || !ed) return;
+    if (!state.currentId || document.activeElement !== ed) { posEl.hidden = true; return; }
+    const before = ed.value.slice(0, ed.selectionStart || 0);
+    const lines = before.split('\n');
+    const line = lines.length;
+    const col = lines[lines.length - 1].length + 1;
+    posEl.textContent = `行 ${line}，列 ${col}`;
+    posEl.hidden = false;
+  };
+  if (ed) {
+    ed.addEventListener('keyup', paintPos);
+    ed.addEventListener('click', paintPos);
+    ed.addEventListener('select', paintPos);
+    ed.addEventListener('blur', paintPos);
+  }
+  if (dotEl) {
+    const flag = document.getElementById('save-flag');
+    const syncDot = () => {
+      const dirty = flag && !flag.hidden;
+      dotEl.classList.toggle('dirty', !!dirty);
+      dotEl.title = dirty ? '有改动未保存（Ctrl+S 立即保存）' : '已保存';
+    };
+    // #save-flag 的显隐就是「脏了没」的唯一真相，监听它的 hidden 变化即可
+    if (window.MutationObserver && flag) {
+      new MutationObserver(syncDot).observe(flag, { attributes: true, attributeFilter: ['hidden'] });
+    }
+    setInterval(syncDot, 1200);   // 兜底：保存流程改了也能跟上
+    syncDot();
+  }
+  window.nbStatusPaint = paintPos;
+})();
+
+/* 预览图片：加载中给骨架、加载完淡入；失败画虚框（图片是 lazy 的，先占位再慢慢长出来） */
+(function initPreviewImages() {
+  const host = document.getElementById('preview') || document.querySelector('.markdown-body');
+  if (!host) return;
+  document.documentElement.classList.add('nb-imgfade');
+  const mark = (img) => {
+    if (img.dataset.img) return;
+    if (img.complete) {
+      img.dataset.img = img.naturalWidth > 0 ? 'ok' : 'fail';
+      return;
+    }
+    img.dataset.img = 'load';
+    img.addEventListener('load', () => { img.dataset.img = 'ok'; }, { once: true });
+    img.addEventListener('error', () => { img.dataset.img = 'fail'; }, { once: true });
+  };
+  let queued = false;
+  const scan = () => {
+    queued = false;
+    host.querySelectorAll('img').forEach(mark);
+  };
+  const kick = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(scan);
+  };
+  scan();
+  if (window.MutationObserver) {
+    new MutationObserver(kick).observe(host, { childList: true, subtree: true });
+  }
+  // 预览整篇重画（切主题 / 切笔记）后老节点会被替换，重扫一次
+  window.nbImgRescan = kick;
+})();
 
 /* 顶栏右侧「更多操作」：清理 HTML / 涂鸦板 / 删除笔记 收进一个小浮层 */
 const btnToolMore = document.getElementById('btn-tool-more');
@@ -627,10 +772,12 @@ window.addEventListener('beforeunload', (event) => {
     btn.setAttribute('aria-expanded', 'true');
     // 侧栏被拖得比浮层还窄时，浮层会有一截跑到窗口外：量一下真实位置，
     // 用 translateX 往回推（不改 left/right 锚点，关掉再开时才不会越偏越远）
+    // 锚点：浮层右边缘对齐 A 按钮右边缘（贴着按钮长出来，而不是贴着侧栏左墙）
     pop.style.transform = 'none';
     const r = pop.getBoundingClientRect();
-    let dx = 0;
-    if (r.right > window.innerWidth - 8) dx = window.innerWidth - 8 - r.right;
+    const br = btn.getBoundingClientRect();
+    let dx = br.right - r.right;
+    if (r.right + dx > window.innerWidth - 8) dx = window.innerWidth - 8 - r.right;
     if (r.left + dx < 8) dx = 8 - r.left;
     if (dx) pop.style.transform = 'translateX(' + Math.round(dx) + 'px)';
   }

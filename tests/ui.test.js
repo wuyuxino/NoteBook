@@ -552,7 +552,7 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
       })()`);
       assert.ok(!out.before.undo && !out.before.redo, '撤销/重做按钮应从顶栏撤掉');
       assert.ok(out.before.seps >= 2, `右侧应有两道分段竖线，实际 ${out.before.seps}`);
-      assert.deepStrictEqual(out.before.icons, ['26x26'], `右侧图标应统一 26×26，实际 ${out.before.icons.join(', ')}`);
+      assert.deepStrictEqual(out.before.icons, ['28x28'], `右侧图标应统一 28×28，实际 ${out.before.icons.join(', ')}`);
       assert.ok(out.before.caret, '导出按钮应带下拉小箭头');
       assert.deepStrictEqual(out.before.sepHeights, ['14px'],
         `顶栏分隔线应统一 1px×14px，实际 ${out.before.sepHeights.join(', ')}`);
@@ -1050,6 +1050,776 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
       assert.equal(r.starredAllTagged, true, '所有已收藏的行都必须带 is-starred');
     });
 
+    await t.test('收藏：抽屉里取消后左侧行同步，收藏态的星能点（不被标题吃掉）', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const rows = () => [...document.querySelectorAll('.note-item')];
+        const row = rows().find((it) => it.querySelector('.star-btn') && !it.classList.contains('active'));
+        if (!row) return { skip: true };
+        const id = row.dataset.id;
+        const star = row.querySelector('.star-btn');
+        if (!star.classList.contains('on')) star.click();   // 先收藏
+        await wait(40);
+        // 收藏态默认 pointer-events:none，但 hover / active 必须恢复（否则"看得见点不着"）
+        row.classList.add('active');
+        const peActive = getComputedStyle(star).pointerEvents;
+        row.classList.remove('active');
+
+        // 从收藏抽屉里取消，左侧那行要跟着变回未收藏
+        document.getElementById('btn-stars').click();
+        await wait(150);
+        const drawerRow = [...document.querySelectorAll('.drawer-note-row')].find((d) => d.dataset.id === id);
+        const hasDrawerRow = !!drawerRow;
+        if (drawerRow) drawerRow.querySelector('.star-btn').click();
+        await wait(150);
+        const left = rows().find((it) => it.dataset.id === id);
+        const after = {
+          starred: left ? left.classList.contains('is-starred') : null,
+          glyph: left ? left.querySelector('.star-btn').textContent : null,
+          stored: localStorage.getItem('notebook.stars') || '',
+        };
+        if (typeof closeDrawer === 'function') closeDrawer();
+        // 还原现场：取消掉这次测试加上的收藏
+        if (isStarred(id)) toggleStar(id);
+        return { id, peActive, hasDrawerRow, after };
+      })()`);
+      if (r.skip) return;
+      assert.equal(r.peActive, 'auto', '收藏态的星在 hover / 选中时必须可以点击');
+      assert.equal(r.hasDrawerRow, true, '收藏抽屉里应出现刚收藏的这篇');
+      assert.equal(r.after.starred, false, '抽屉里取消收藏后，左侧行要立刻去掉 is-starred');
+      assert.equal(r.after.glyph, '☆', '抽屉里取消收藏后，左侧星要变回空心');
+      assert.ok(!r.after.stored.includes(r.id), '取消收藏要写回 localStorage：' + r.after.stored);
+    });
+
+    await t.test('涂鸦板：撤销/重做空栈置灰，导出按内容裁边', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const box = document.getElementById('sketch');
+        const canvas = document.getElementById('sketch-canvas');
+        document.getElementById('btn-sketch').click();
+        await wait(160);
+        const undo = document.getElementById('sketch-undo');
+        const redo = document.getElementById('sketch-redo');
+        const emptyState = { undo: undo.disabled, redo: redo.disabled };
+        const swatches = [...document.querySelectorAll('.swatch')];
+        const custom = document.getElementById('sketch-color');
+
+        // 在左上角一小块区域画两笔（合成 pointer 事件，别碰真的鼠标）
+        const rect = canvas.getBoundingClientRect();
+        const send = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, {
+          pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 1,
+          clientX: rect.left + x, clientY: rect.top + y, bubbles: true,
+        }));
+        const line = (y) => {
+          send('pointerdown', 40, y);
+          for (let x = 45; x <= 160; x += 5) send('pointermove', x, y + Math.sin(x / 18) * 6);
+          send('pointerup', 160, y);
+        };
+        line(60);
+        line(120);
+        await wait(120);
+        const afterDraw = { undo: undo.disabled, strokes: window.nbSketch.count() };
+
+        const blob = await window.nbSketch.exportBlob();
+        const bmp = await createImageBitmap(blob);
+        const shot = { w: bmp.width, h: bmp.height };
+        bmp.close && bmp.close();
+
+        // 撤销一步 → 重做按钮要亮起来
+        undo.click();
+        await wait(80);
+        const afterUndo = { undo: undo.disabled, redo: redo.disabled };
+
+        document.getElementById('sketch-clear').click();
+        document.getElementById('sketch-close').click();
+        await wait(120);
+        return {
+          emptyState, afterDraw, shot, afterUndo,
+          canvasPx: [canvas.width, canvas.height],
+          swatchCount: swatches.length,
+          hasCustom: !!custom,
+          closed: box.hidden,
+        };
+      })()`);
+      assert.equal(r.emptyState.undo, true, '刚打开时没有可撤销的操作，按钮应置灰');
+      assert.equal(r.emptyState.redo, true, '重做按钮同样置灰');
+      assert.equal(r.afterDraw.undo, false, '画了之后撤销按钮要恢复可点');
+      assert.ok(r.afterDraw.strokes >= 2, `应记下至少两笔，实际 ${r.afterDraw.strokes}`);
+      // 两笔只占了画布左上角约 130×90 的区域，导出应裁掉大片空白（2 倍导出 → 约 260×180 量级）
+      assert.ok(r.shot.w < r.canvasPx[0] * 0.5, `导出宽应远小于整幅画布（${r.shot.w} vs ${r.canvasPx[0]}）`);
+      assert.ok(r.shot.h < r.canvasPx[1] * 0.5, `导出高应远小于整幅画布（${r.shot.h} vs ${r.canvasPx[1]}）`);
+      assert.ok(r.shot.w > 120 && r.shot.h > 80, `裁剪不能裁过头：${r.shot.w}×${r.shot.h}`);
+      assert.equal(r.afterUndo.redo, false, '撤销一步后重做按钮要亮');
+      assert.equal(r.swatchCount, 9, '色板应是 5 原色 + 3 补色 + 1 自定义');
+      assert.equal(r.hasCustom, true, '应有自定义取色 input');
+      assert.equal(r.closed, true, '测试结束画板要关掉');
+    });
+
+    await t.test('涂鸦板：比例三选一，窗口变小内容等比缩、不被裁', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const prevSaved = localStorage.getItem('notebook.sketchAspect');
+        const stage = document.querySelector('.sketch-stage');
+        const canvas = document.getElementById('sketch-canvas');
+        document.getElementById('btn-sketch').click();
+        await wait(260);
+
+        const fit = canvas.getBoundingClientRect();
+        const fitRatio = +(fit.width / fit.height).toFixed(3);
+
+        // 画两笔贴边，验证切比例后内容不会被越切越小
+        const fire = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, {bubbles: true, cancelable: true, pointerId: 5, pointerType: 'pen', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y}));
+        const line = (x1, y1, x2, y2) => {
+          fire('pointerdown', x1, y1);
+          for (let i = 1; i <= 20; i++) fire('pointermove', x1 + (x2 - x1) * i / 20, y1 + (y2 - y1) * i / 20);
+          fire('pointerup', x2, y2);
+        };
+        document.querySelector('.sketch-btn[data-tool="pen"]').click();
+        line(fit.left + 20, fit.top + 20, fit.right - 20, fit.top + 20);
+        await wait(120);
+        const e0 = window.nbSketch.extent();
+
+        document.querySelector('.ratio-btn[data-ratio="4:3"]').click();
+        await wait(240);
+        const r43 = canvas.getBoundingClientRect();
+        const r43Ratio = +(r43.width / r43.height).toFixed(3);
+
+        document.querySelector('.ratio-btn[data-ratio="16:9"]').click();
+        await wait(240);
+        const r169 = canvas.getBoundingClientRect();
+        const r169Ratio = +(r169.width / r169.height).toFixed(3);
+        const savedNow = localStorage.getItem('notebook.sketchAspect');
+        const onBtn = document.querySelector('.ratio-btn.on').dataset.ratio;
+
+        // 回归：点了 4:3 / 16:9 之后再点「适应」必须回到铺满（以前是拿 logical 反推比例，回不去）
+        document.querySelector('.ratio-btn[data-ratio="4:3"]').click();
+        await wait(200);
+        document.querySelector('.ratio-btn[data-ratio="fit"]').click();
+        await wait(240);
+        const back = canvas.getBoundingClientRect();
+        const backRatio = +(back.width / back.height).toFixed(3);
+        const backOn = document.querySelector('.ratio-btn.on').dataset.ratio;
+        const e1 = window.nbSketch.extent();
+        const keptW = e0.w > 100 ? +(e1.w / e0.w).toFixed(3) : 1;
+        const keptH = e0.h > 20 ? +(e1.h / e0.h).toFixed(3) : 1;
+        document.querySelector('.ratio-btn[data-ratio="16:9"]').click();
+        await wait(240);
+
+        // 模拟「把窗口缩小」：舞台变矮，画布要等比缩小并完整落在舞台里
+        stage.style.flex = '0 0 auto';
+        stage.style.height = '460px';
+        window.dispatchEvent(new Event('resize'));
+        await wait(300);
+        const small = canvas.getBoundingClientRect();
+        const smallRatio = +(small.width / small.height).toFixed(3);
+        const sr = stage.getBoundingClientRect();
+        const inside = small.width <= sr.width + 1 && small.height <= sr.height + 1;
+        const backing = { w: canvas.width, h: canvas.height };
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const backingOk = Math.abs(backing.w - Math.round(small.width * dpr)) <= 1;
+
+        stage.style.flex = '';
+        stage.style.height = '';
+        window.dispatchEvent(new Event('resize'));
+        await wait(240);
+        // 还原用户原来的比例偏好与画板状态
+        if (prevSaved) localStorage.setItem('notebook.sketchAspect', prevSaved);
+        else localStorage.removeItem('notebook.sketchAspect');
+        document.querySelector('.ratio-btn[data-ratio="fit"]').click();
+        await wait(200);
+        // 测试画的笔别留在画板里
+        document.getElementById('sketch-clear').click();
+        await wait(120);
+        document.getElementById('sketch-clear').click();
+        await wait(160);
+        const countAfterClear = window.nbSketch ? window.nbSketch.count() : -1;
+        document.getElementById('sketch-close').click();
+        await wait(120);
+        return { fitRatio, r43Ratio, r169Ratio, backRatio, backOn, keptW, countAfterClear, savedNow, onBtn, smallRatio, smallW: Math.round(small.width), smallH: Math.round(small.height), inside, backingOk, closed: document.getElementById('sketch').hidden };
+      })()`);
+      assert.ok(r.fitRatio > 1.3, `适应窗口应该是铺满的宽屏比例，实际 ${r.fitRatio}`);
+      assert.ok(Math.abs(r.r43Ratio - 4 / 3) < 0.02, `4:3 实际 ${r.r43Ratio}`);
+      assert.ok(Math.abs(r.r169Ratio - 16 / 9) < 0.02, `16:9 实际 ${r.r169Ratio}`);
+      assert.equal(r.onBtn, '16:9', '当前档位要打上 on');
+      assert.ok(Math.abs(r.backRatio - r.fitRatio) < 0.02, `点过固定比例后回「适应」要铺满，实际 ${r.backRatio} / 期望 ${r.fitRatio}`);
+      assert.equal(r.backOn, 'fit', '回「适应」后档位要打回 fit');
+      assert.ok(Math.abs(r.keptW - 1) < 0.02, `来回切比例后笔迹宽度要恢复原样（不能越切越小），实际 ${r.keptW}`);
+      assert.equal(r.countAfterClear, 0, '测试画的笔要被清掉');
+      assert.equal(r.savedNow, '16:9', '比例选择要持久化');
+      assert.ok(Math.abs(r.smallRatio - 16 / 9) < 0.02, `窗口变小后比例不能走样，实际 ${r.smallRatio}`);
+      assert.equal(r.inside, true, '画布必须完整落在舞台里（以前窗口一缩内容就被裁）');
+      assert.ok(r.smallH <= 460, `高度应压到舞台高度以内，实际 ${r.smallH}`);
+      assert.equal(r.backingOk, true, 'canvas 后备像素要跟着 CSS 尺寸 × dpr');
+      assert.equal(r.closed, true, '测试结束画板要关掉');
+    });
+
+    await t.test('涂鸦板：Ctrl+C / Ctrl+V 复制所选笔，连续粘贴错开不重叠', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const canvas = document.getElementById('sketch-canvas');
+        document.getElementById('btn-sketch').click();
+        await wait(300);
+        // 清掉可能残留的笔
+        document.getElementById('sketch-clear').click();
+        await wait(120);
+        document.getElementById('sketch-clear').click();
+        await wait(200);
+
+        const rect = canvas.getBoundingClientRect();
+        const fire = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, {
+          pointerId: 3, pointerType: 'mouse', isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+          clientX: rect.left + x, clientY: rect.top + y, bubbles: true, cancelable: true,
+        }));
+        document.querySelector('.sketch-btn[data-tool="pen"]').click();
+        fire('pointerdown', 100, 100);
+        for (let x = 110; x <= 220; x += 10) fire('pointermove', x, 100);
+        fire('pointerup', 220, 100);
+        await wait(120);
+        const before = window.nbSketch.count();
+
+        // 选择工具点中这条线
+        document.querySelector('.sketch-btn[data-tool="select"]').click();
+        fire('pointerdown', 150, 100);
+        fire('pointerup', 150, 100);
+        await wait(80);
+
+        const key = (k) => window.dispatchEvent(new KeyboardEvent('keydown', {key: k, ctrlKey: true, bubbles: true, cancelable: true}));
+        const ctrlC = key('c');
+        await wait(60);
+        // Ctrl+V 现在交给 paste 事件统一处理（剪贴板里没图才粘笔迹），测试直接派发 paste
+        const paste = () => window.dispatchEvent(new ClipboardEvent('paste', {clipboardData: new DataTransfer(), bubbles: true, cancelable: true}));
+        paste();
+        await wait(120);
+        const afterPaste1 = window.nbSketch.count();
+        const p1 = window.nbSketch.point(afterPaste1 - 1);
+        paste();
+        await wait(120);
+        const afterPaste2 = window.nbSketch.count();
+        const p2 = window.nbSketch.point(afterPaste2 - 1);
+        const selTool = document.querySelector('.sketch-btn[data-tool="select"]').classList.contains('on');
+
+        document.getElementById('sketch-clear').click();
+        await wait(120);
+        document.getElementById('sketch-clear').click();
+        await wait(200);
+        const cleared = window.nbSketch.count();
+        document.getElementById('sketch-close').click();
+        await wait(120);
+        return {before, afterPaste1, afterPaste2, p1, p2, selTool, cleared, closed: document.getElementById('sketch').hidden};
+      })()`);
+      assert.equal(r.before, 1, '先画一条线');
+      assert.equal(r.afterPaste1, 2, 'Ctrl+C 后 Ctrl+V 应粘出一条新笔迹');
+      assert.equal(r.afterPaste2, 3, '再按一次 Ctrl+V 再粘一条');
+      assert.ok(r.p1 && Math.abs(r.p1.x - 116) <= 3, `第一次粘贴应右下错开 16px（起点 100 → 116），实际 x=${r.p1 && r.p1.x}`);
+      assert.ok(r.p2 && Math.abs(r.p2.x - 132) <= 3, `第二次粘贴再错开 16px（→132），实际 ${r.p2 && r.p2.x}`);
+      assert.equal(r.selTool, true, '粘贴后要自动切回选择工具，方便直接拖动');
+      assert.equal(r.cleared, 0, '测试画的笔要清掉');
+      assert.equal(r.closed, true, '测试结束画板要关掉');
+    });
+
+    await t.test('涂鸦板：文字字号独立可调，双击旧文字能改内容', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const canvas = document.getElementById('sketch-canvas');
+        document.getElementById('btn-sketch').click();
+        await wait(300);
+        document.getElementById('sketch-clear').click();
+        await wait(120);
+        document.getElementById('sketch-clear').click();
+        await wait(200);
+        const rect = canvas.getBoundingClientRect();
+        const tap = (x, y) => {
+          const o = {pointerId: 21, pointerType: 'mouse', isPrimary: true, button: 0, clientX: rect.left + x, clientY: rect.top + y, bubbles: true, cancelable: true};
+          canvas.dispatchEvent(new PointerEvent('pointerdown', {...o, buttons: 1}));
+          canvas.dispatchEvent(new PointerEvent('pointerup', {...o, buttons: 0}));
+        };
+        const wrap = document.getElementById('sketch-textsize');
+        const sizeBtns = [...wrap.querySelectorAll('.tsize-btn')];
+
+        // 没选文字工具前，字号控件是藏着的
+        const hiddenIdle = wrap.hidden;
+
+        document.querySelector('.sketch-btn[data-tool="text"]').click();
+        await wait(80);
+        const hiddenWithText = wrap.hidden;
+        // 选「特大」再落字
+        sizeBtns.find((b) => b.dataset.tsize === '38').click();
+        await wait(60);
+        tap(80, 120);
+        await wait(160);
+        const input = document.querySelector('.sketch-text-input');
+        const inputSize = input ? parseFloat(input.style.fontSize) : -1;
+        input.value = '氧气 O2';
+        input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+        await wait(200);
+        const afterNew = window.nbSketch.textAt(0);
+
+        // 双击这条字改内容：字号不能变
+        const hit = {x: 88, y: 128};
+        canvas.dispatchEvent(new MouseEvent('dblclick', {clientX: rect.left + hit.x, clientY: rect.top + hit.y, bubbles: true, cancelable: true}));
+        await wait(220);
+        const editInput = document.querySelector('.sketch-text-input');
+        const prefill = editInput ? editInput.value : '';
+        const editSize = editInput ? parseFloat(editInput.style.fontSize) : -1;
+        if (editInput) {
+          editInput.value = '二氧化碳 CO2';
+          editInput.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+        }
+        await wait(220);
+        const afterEdit = window.nbSketch.textAt(0);
+
+        // 选中这条字再点「小」→ 字号真的变小
+        document.querySelector('.sketch-btn[data-tool="select"]').click();
+        canvas.dispatchEvent(new PointerEvent('pointerdown', {pointerId: 23, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 1, clientX: rect.left + hit.x, clientY: rect.top + hit.y, bubbles: true, cancelable: true}));
+        canvas.dispatchEvent(new PointerEvent('pointerup', {pointerId: 23, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 0, clientX: rect.left + hit.x, clientY: rect.top + hit.y, bubbles: true, cancelable: true}));
+        await wait(120);
+        const wrapWithSel = wrap.hidden;
+        sizeBtns.find((b) => b.dataset.tsize === '14').click();
+        await wait(160);
+        const afterShrink = window.nbSketch.textAt(0);
+
+        document.getElementById('sketch-clear').click();
+        await wait(120);
+        document.getElementById('sketch-clear').click();
+        await wait(200);
+        const cleared = window.nbSketch.count();
+        document.getElementById('sketch-close').click();
+        await wait(120);
+        return {hiddenIdle, hiddenWithText, inputSize, afterNew, prefill, editSize, afterEdit, wrapWithSel, afterShrink, cleared, closed: document.getElementById('sketch').hidden};
+      })()`);
+      assert.equal(r.hiddenIdle, true, '不是文字工具、也没选中文字时，字号控件应隐藏');
+      assert.equal(r.hiddenWithText, false, '切到文字工具后字号控件要出现');
+      assert.equal(r.inputSize, 38, `选「特大」后输入框字号应是 38，实际 ${r.inputSize}`);
+      assert.equal(r.afterNew.size, 38, '落字后这条文字存的是 38 号');
+      assert.equal(r.afterNew.text, '氧气 O2');
+      assert.equal(r.prefill, '氧气 O2', '双击时要带出原来的文字');
+      assert.equal(r.editSize, 38, '双击编辑时字号沿用这条自己的 38');
+      assert.equal(r.afterEdit.text, '二氧化碳 CO2', '改完内容要生效');
+      assert.equal(r.afterEdit.size, 38, '只改内容不该动字号');
+      assert.equal(r.wrapWithSel, false, '选中一条文字时字号控件也要出现');
+      assert.equal(r.afterShrink.size, 14, `选中后点「小」应把这条改成 14，实际 ${r.afterShrink.size}`);
+      assert.equal(r.cleared, 0, '测试文字要清掉');
+      assert.equal(r.closed, true, '测试结束画板要关掉');
+    });
+
+    await t.test('涂鸦板：背景点阵/网格、形状填充、多选全选、四角缩放、导出 SVG', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const canvas = document.getElementById('sketch-canvas');
+        localStorage.removeItem('notebook.sketchBg');
+        document.getElementById('btn-sketch').click();
+        await wait(300);
+        document.getElementById('sketch-clear').click();
+        await wait(120);
+        document.getElementById('sketch-clear').click();
+        await wait(200);
+        const rect = canvas.getBoundingClientRect();
+        const fire = (type, x, y, shift) => canvas.dispatchEvent(new PointerEvent(type, {
+          pointerId: 31, pointerType: 'mouse', isPrimary: true, button: 0,
+          buttons: type === 'pointerup' ? 0 : 1, shiftKey: !!shift,
+          clientX: rect.left + x, clientY: rect.top + y, bubbles: true, cancelable: true,
+        }));
+
+        /* --- 第 5 条：背景三态 --- */
+        const bgBtn = document.getElementById('sketch-bg');
+        bgBtn.click(); await wait(60);
+        const b1 = { dots: canvas.classList.contains('bg-dots'), saved: localStorage.getItem('notebook.sketchBg'), label: bgBtn.textContent };
+        bgBtn.click(); await wait(60);
+        const b2 = { grid: canvas.classList.contains('bg-grid'), saved: localStorage.getItem('notebook.sketchBg') };
+        bgBtn.click(); await wait(60);
+        const b3 = { none: !canvas.classList.contains('bg-dots') && !canvas.classList.contains('bg-grid'), saved: localStorage.getItem('notebook.sketchBg'), on: bgBtn.classList.contains('on') };
+
+        /* --- 第 8 条：形状填充 --- */
+        const fillBtn = document.getElementById('sketch-fill');
+        const fillHiddenIdle = fillBtn.classList.contains('is-dim');
+        document.querySelector('.sketch-btn[data-tool="rect"]').click();
+        await wait(80);
+        const fillShownRect = !fillBtn.classList.contains('is-dim');
+        fillBtn.click(); await wait(60);      // 打开填充
+        const fillOnAfterClick = fillBtn.classList.contains('on');
+        fire('pointerdown', 60, 60); fire('pointermove', 140, 120); fire('pointermove', 200, 160); fire('pointerup', 200, 160);
+        await wait(120);
+        const rectStroke = window.nbSketch.shapeAt(0);
+
+        /* --- 第 10 条：Shift 多选 + Ctrl+A --- */
+        document.querySelector('.sketch-btn[data-tool="pen"]').click();
+        fire('pointerdown', 80, 260);
+        for (let x = 90; x <= 200; x += 10) fire('pointermove', x, 260);
+        fire('pointerup', 200, 260);
+        await wait(100);
+        const total = window.nbSketch.count();
+        document.querySelector('.sketch-btn[data-tool="select"]').click();
+        await wait(60);
+        // 点中第一条（矩形边框）
+        fire('pointerdown', 60, 60); fire('pointerup', 60, 60);
+        await wait(80);
+        const sel1 = window.nbSketch.sel().length;
+        // Shift 点中第二条（线）
+        fire('pointerdown', 140, 260, true); fire('pointerup', 140, 260, true);
+        await wait(80);
+        const sel2 = window.nbSketch.sel().length;
+        window.dispatchEvent(new KeyboardEvent('keydown', {key: 'a', ctrlKey: true, bubbles: true, cancelable: true}));
+        await wait(80);
+        const selAll = window.nbSketch.sel().length;
+
+        /* --- 第 12 条：四角缩放 --- */
+        const size = window.nbSketch.size();
+        const scaleCss = rect.width / size.w;
+        fire('pointerdown', 60, 60); fire('pointerup', 60, 60);   // 只选矩形
+        await wait(80);
+        const box0 = window.nbSketch.strokeBox(0);
+        const nw = { x: box0.x * scaleCss, y: box0.y * scaleCss };
+        fire('pointerdown', nw.x + 1, nw.y + 1);
+        fire('pointermove', nw.x - 40, nw.y - 30);
+        fire('pointerup', nw.x - 40, nw.y - 30);
+        await wait(120);
+        const box1 = window.nbSketch.strokeBox(0);
+        const grew = box1.w > box0.w + 8 && box1.h > box0.h + 8;
+
+        /* --- 第 11 条：导出 SVG --- */
+        const svg = window.nbSketch.svg();
+        const svgOk = /^<svg[^>]+viewBox=/i.test(svg) && /<rect[^>]+fill-opacity="0\\.18"/.test(svg) && /<path d="M/.test(svg);
+
+        // 还原
+        document.getElementById('sketch-clear').click();
+        await wait(120);
+        document.getElementById('sketch-clear').click();
+        await wait(200);
+        const cleared = window.nbSketch.count();
+        localStorage.removeItem('notebook.sketchBg');
+        document.getElementById('sketch-close').click();
+        await wait(120);
+        return { b1, b2, b3, fillHiddenIdle, fillShownRect, fillOnAfterClick, rectStroke, total, sel1, sel2, selAll, box0, box1, grew, svgLen: svg.length, svgOk, cleared, closed: document.getElementById('sketch').hidden };
+      })()`);
+      assert.equal(r.b1.dots, true, '第一次点「背景」应该切到点阵');
+      assert.equal(r.b1.saved, 'dots', '背景选择要记进 localStorage');
+      assert.ok(/点阵/.test(r.b1.label), `按钮文案要跟着变，实际 ${r.b1.label}`);
+      assert.equal(r.b2.grid, true, '第二次点「背景」应该切到网格');
+      assert.equal(r.b2.saved, 'grid');
+      assert.equal(r.b3.none, true, '第三次点回「无」');
+      assert.equal(r.b3.on, false, '「无」时按钮不该高亮');
+      assert.equal(r.fillHiddenIdle, true, '非形状工具时填充按钮应是灰的（占位不收起来，免得工具栏换行）');
+      assert.equal(r.fillShownRect, true, '切到矩形工具后填充按钮要能点');
+      assert.equal(r.fillOnAfterClick, true, '点一下填充按钮要变高亮');
+      assert.equal(r.rectStroke.type, 'rect');
+      assert.equal(r.rectStroke.fill, true, '开着填充画的矩形要带 fill');
+      assert.equal(r.total, 2, '应当共两条笔迹（矩形 + 线）');
+      assert.equal(r.sel1, 1, '点中一条只选一条');
+      assert.equal(r.sel2, 2, `Shift 点第二条应加选成 2 条，实际 ${r.sel2}（sel1=${r.sel1}，总 ${r.total}）`);
+      assert.equal(r.selAll, 2, 'Ctrl+A 全选两条');
+      assert.equal(r.grew, true, `拖左上角手柄应当放大矩形，实际 ${r.box0.w}×${r.box0.h} → ${r.box1.w}×${r.box1.h}`);
+      assert.equal(r.svgOk, true, `SVG 要有 viewBox、半透明填充的 rect、line，长度 ${r.svgLen}`);
+      assert.equal(r.cleared, 0, '测试笔迹要清掉');
+      assert.equal(r.closed, true, '测试结束画板要关掉');
+    });
+
+    await t.test('涂鸦板：吸附对齐网格、整笔擦、插入宽度、工具栏记忆', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        localStorage.removeItem('notebook.sketchTool');
+        const canvas = document.getElementById('sketch-canvas');
+        document.getElementById('btn-sketch').click();
+        await wait(300);
+        const clr = document.getElementById('sketch-clear');
+        clr.click(); await wait(120); clr.click(); await wait(220);
+        const rect = canvas.getBoundingClientRect();
+        const fire = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, {
+          pointerId: 51, pointerType: 'mouse', isPrimary: true, button: 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+          clientX: rect.left + x, clientY: rect.top + y, bubbles: true, cancelable: true,
+        }));
+
+        /* --- A3 吸附：矩形四角落到 24 的倍数 --- */
+        const snapBtn = document.getElementById('sketch-snap');
+        const snapBefore = snapBtn.classList.contains('on');
+        snapBtn.click(); await wait(80);
+        const snapAfter = snapBtn.classList.contains('on');
+        document.querySelector('.sketch-btn[data-tool="rect"]').click(); await wait(100);
+        fire('pointerdown', 67, 61); fire('pointermove', 150, 120); fire('pointermove', 211, 163); fire('pointerup', 211, 163);
+        await wait(150);
+        const snapped = window.nbSketch.strokeBox(0);
+        snapBtn.click(); await wait(80);           // 关掉，别影响后面的断言
+        const snapOff = !snapBtn.classList.contains('on');
+
+        /* --- A2 整笔擦 --- */
+        document.querySelector('.sketch-btn[data-tool="pen"]').click(); await wait(80);
+        fire('pointerdown', 600, 400); fire('pointermove', 680, 400); fire('pointerup', 720, 400); await wait(120);
+        const countBefore = window.nbSketch.count();          // 矩形 + 一条手绘 = 2
+        document.querySelector('.sketch-btn[data-tool="eraser"]').click(); await wait(100);
+        const eraseBtn = document.getElementById('sketch-erase-all');
+        const eraseShown = !eraseBtn.classList.contains('is-dim');
+        if (!eraseBtn.classList.contains('on')) { eraseBtn.click(); await wait(80); }
+        fire('pointerdown', 660, 400); fire('pointerup', 660, 400); await wait(150);
+        const countAfterWhole = window.nbSketch.count();      // 手绘那条被整条删掉 → 1
+        window.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true, cancelable: true}));
+        await wait(150);
+        const countAfterUndo = window.nbSketch.count();       // 撤销回来 → 2
+
+        /* --- A4 插入宽度 --- */
+        const sel = document.getElementById('sketch-insert-w');
+        sel.value = '0.5'; sel.dispatchEvent(new Event('change', {bubbles: true})); await wait(60);
+        const w50 = window.nbSketch.insertWidth(2000);        // 2 倍图 2000 → 1x 1000 → 压 812 → 50% = 406
+        sel.value = '1'; sel.dispatchEvent(new Event('change', {bubbles: true})); await wait(60);
+        const w100 = window.nbSketch.insertWidth(2000);
+        const wSmall = window.nbSketch.insertWidth(300);      // 小图 150 → 原宽 150
+
+        /* --- A1 记住工具状态 --- */
+        document.querySelector('.sketch-btn[data-tool="rect"]').click(); await wait(80);
+        document.querySelector('.swatch[data-color="#e5484d"]').click(); await wait(60);
+        const sizeEl = document.getElementById('sketch-size');
+        sizeEl.value = '7'; sizeEl.dispatchEvent(new Event('input', {bubbles: true})); await wait(60);
+        if (!document.getElementById('sketch-fill').classList.contains('on')) document.getElementById('sketch-fill').click();
+        await wait(60);
+        document.getElementById('sketch-snap').click(); await wait(60);
+        if (!document.getElementById('sketch-erase-all').classList.contains('is-dim') && !document.getElementById('sketch-erase-all').classList.contains('on')) {
+          document.getElementById('sketch-erase-all').click(); await wait(60);
+        }
+        const savedState = window.nbSketch.toolState();
+        const rawSaved = localStorage.getItem('notebook.sketchTool');
+
+        document.getElementById('sketch-clear').click(); await wait(120);
+        document.getElementById('sketch-clear').click(); await wait(150);
+        document.getElementById('sketch-close').click(); await wait(120);
+        return { snapBefore, snapAfter, snapOff, snapped, countBefore, eraseShown, countAfterWhole, countAfterUndo, w50, w100, wSmall, savedState, rawSaved: !!rawSaved };
+      })()`);
+      assert.equal(r.snapBefore, false, '吸附默认关着');
+      assert.equal(r.snapAfter, true, '点一下吸附要亮起');
+      assert.equal(r.snapOff, true, '再点一下要关掉');
+      assert.ok(Math.abs(r.snapped.x - 72) <= 3, `起点应吸到 24 的倍数（67 → 72），实际 ${r.snapped.x}`);
+      assert.ok(Math.abs(r.snapped.y - 72) <= 3, `起点 y 应吸到 72，实际 ${r.snapped.y}（x=${r.snapped.x}, w=${r.snapped.w}, h=${r.snapped.h}）`);
+      assert.ok(Math.abs(r.snapped.x + r.snapped.w - 216) <= 4, `终点应吸到 216，实际 ${r.snapped.x + r.snapped.w}`);
+      assert.equal(r.countBefore, 2, '矩形 + 一条手绘');
+      assert.equal(r.eraseShown, true, '橡皮工具时「整笔擦」按钮要能点');
+      assert.equal(r.countAfterWhole, 1, '整笔擦一下要整条删掉，不留像素残渣');
+      assert.equal(r.countAfterUndo, 2, 'Ctrl+Z 要能把整条撤回');
+      assert.equal(r.w100, 812, `原宽：大图压到正文列宽 812，实际 ${r.w100}`);
+      assert.equal(r.w50, 406, `50%：812 的一半，实际 ${r.w50}`);
+      assert.equal(r.wSmall, 150, `小图按 1:1 原宽（300 的 2 倍图 → 150），实际 ${r.wSmall}`);
+      assert.equal(r.savedState.tool, 'rect', '工具要记下来');
+      assert.equal(r.savedState.color.toLowerCase(), '#e5484d', '颜色要记下来');
+      assert.equal(r.savedState.size, 7, '笔粗要记下来');
+      assert.equal(r.savedState.snap, true, '吸附开关要记下来');
+      assert.equal(r.rawSaved, true, 'localStorage 里应有 notebook.sketchTool');
+    });
+
+    await t.test('涂鸦板：刷新后工具栏状态原样恢复', async () => {
+      // 上一条测试已经把 rect / 红 / 7px / 吸附 记住；这里真刷新一次页面看 UI 有没有还原
+      await client.send('Page.reload', { ignoreCache: true });
+      await waitFor('刷新后前端重新初始化', async () => {
+        const ready = await evalJson(client, `(() => {
+          try { return Boolean(typeof state !== 'undefined' && state.notes && state.notes.length); } catch (err) { return false; }
+        })()`);
+        return ready === true;
+      }, 25000, 300);
+
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        await wait(200);
+        const onTool = document.querySelector('.sketch-btn[data-tool].on');
+        const onSwatch = document.querySelector('.swatch.on');
+        const sizeEl = document.getElementById('sketch-size');
+        const snapOn = document.getElementById('sketch-snap').classList.contains('on');
+        const st = window.nbSketch.toolState();
+        // 切回画笔、墨黑、3px，别把测试的红色留在用户界面上，然后重新打开冒烟笔记
+        document.querySelector('.sketch-btn[data-tool="pen"]').click();
+        await wait(60);
+        document.querySelector('.swatch[data-color="#1f2937"]').click();
+        await wait(60);
+        sizeEl.value = '3'; sizeEl.dispatchEvent(new Event('input', {bubbles: true}));
+        await wait(60);
+        if (document.getElementById('sketch-snap').classList.contains('on')) document.getElementById('sketch-snap').click();
+        await wait(60);
+        document.getElementById('sketch-insert-w').value = '1';
+        document.getElementById('sketch-insert-w').dispatchEvent(new Event('change', {bubbles: true }));
+        await wait(60);
+        const target = state.notes.find((n) => /冒烟笔记/.test(n.id)) || state.notes[0];
+        await openNote(target.id);
+        await wait(400);
+        return { tool: onTool && onTool.dataset.tool, size: sizeEl.value, snapOn, st, swatch: onSwatch && (onSwatch.dataset.color || 'custom') };
+      })()`);
+      assert.equal(r.st.tool, 'rect', '刷新后应当还是矩形工具');
+      assert.equal(r.st.size, 7, `刷新后笔粗还是 7，实际 ${r.st.size}`);
+      assert.equal(r.snapOn, true, '刷新后吸附还是开着');
+      assert.equal(r.st.color.toLowerCase(), '#e5484d', '刷新后颜色还是红色');
+      assert.equal(r.size, '3', '测试收尾要把笔粗还原成 3');
+    });
+
+    await t.test('涂鸦板：高亮笔半透明粗线、形状线型虚线/点线', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        localStorage.removeItem('notebook.sketchTool');
+        const canvas = document.getElementById('sketch-canvas');
+        document.getElementById('btn-sketch').click();
+        await wait(300);
+        const clr = document.getElementById('sketch-clear');
+        clr.click(); await wait(120); clr.click(); await wait(220);
+        const rect = canvas.getBoundingClientRect();
+        const fire = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, {
+          pointerId: 81, pointerType: 'mouse', isPrimary: true, button: 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+          clientX: rect.left + x, clientY: rect.top + y, bubbles: true, cancelable: true,
+        }));
+
+        /* --- 高亮笔 --- */
+        const sizeEl = document.getElementById('sketch-size');
+        sizeEl.value = '3'; sizeEl.dispatchEvent(new Event('input', {bubbles: true}));
+        await wait(60);
+        document.querySelector('.sketch-btn[data-tool="highlight"]').click(); await wait(100);
+        fire('pointerdown', 120, 200);
+        for (let x = 140; x <= 320; x += 20) fire('pointermove', x, 200);
+        fire('pointerup', 320, 200);
+        await wait(150);
+        const hl = window.nbSketch.shapeAt(0);
+        const dprNow = Math.min(2, devicePixelRatio);
+        const ctx = canvas.getContext('2d');
+        const mid = canvas.width / rect.width;
+        const px = ctx.getImageData(Math.round(220 * mid), Math.round(200 * mid), 1, 1).data;
+        const hlSvg = window.nbSketch.svg();
+
+        /* --- 线型：直线画虚线 --- */
+        document.getElementById('sketch-clear').click(); await wait(120);
+        document.getElementById('sketch-clear').click(); await wait(200);
+        document.querySelector('.sketch-btn[data-tool="line"]').click(); await wait(100);
+        const dashBtn = document.getElementById('sketch-dash');
+        const dashDimWithLine = dashBtn.classList.contains('is-dim');
+        dashBtn.click(); await wait(60);       // 实线 → 虚线
+        const labelDashed = dashBtn.textContent;
+        fire('pointerdown', 100, 320); fire('pointermove', 240, 320); fire('pointerup', 400, 320);
+        await wait(150);
+        const line1 = window.nbSketch.shapeAt(0);
+        const svgDashed = window.nbSketch.svg();
+
+        /* --- 选中形状后改线型 → 点线 --- */
+        document.querySelector('.sketch-btn[data-tool="select"]').click(); await wait(80);
+        fire('pointerdown', 200, 320); fire('pointerup', 200, 320); await wait(120);
+        dashBtn.click(); await wait(120);      // 虚线 → 点线
+        const labelDotted = dashBtn.textContent;
+        const line2 = window.nbSketch.shapeAt(0);
+        const svgDotted = window.nbSketch.svg();
+
+        document.getElementById('sketch-clear').click(); await wait(120);
+        document.getElementById('sketch-clear').click(); await wait(200);
+        document.querySelector('.sketch-btn[data-tool="pen"]').click();
+        if (!dashBtn.classList.contains('on') === false) { /* 保持原样 */ }
+        document.getElementById('sketch-close').click(); await wait(120);
+        return {
+          hl, alphaAt: px[3], hlSvgHasOpacity: /stroke-opacity="0\\.35"/.test(hlSvg),
+          dashDimWithLine, labelDashed, line1, dashedSvg: /stroke-dasharray="[0-9.]+ [0-9.]+"/.test(svgDashed),
+          labelDotted, line2, dottedSvg: /stroke-dasharray="0\\.01 [0-9.]+"/.test(svgDotted),
+          closed: document.getElementById('sketch').hidden,
+        };
+      })()`);
+      assert.equal(r.hl.tool, 'highlight', '高亮笔画的笔迹 tool 要记成 highlight');
+      assert.ok(r.hl.size >= 12, `高亮笔要粗（笔粗 3 → 至少 12px），实际 ${r.hl.size}`);
+      assert.ok(r.alphaAt > 60 && r.alphaAt < 120, `高亮笔落笔应是半透明（alpha≈89），实际 ${r.alphaAt}`);
+      assert.equal(r.hlSvgHasOpacity, true, 'SVG 里高亮笔要带 stroke-opacity');
+      assert.equal(r.dashDimWithLine, false, '直线工具时线型按钮可点');
+      assert.equal(r.labelDashed, '虚线', `点一下应切到虚线，实际 ${r.labelDashed}`);
+      assert.equal(r.line1.dash, 'dashed', '直线存的是虚线');
+      assert.equal(r.dashedSvg, true, 'SVG 里虚线要带 stroke-dasharray');
+      assert.equal(r.labelDotted, '点线', `再点一下切点线，实际 ${r.labelDotted}`);
+      assert.equal(r.line2.dash, 'dotted', '选中后改线型要落到这条线上');
+      assert.equal(r.dottedSvg, true, 'SVG 里点线要带 stroke-dasharray');
+      assert.equal(r.closed, true, '测试结束画板要关掉');
+    });
+
+    await t.test('涂鸦板：贴截图当底图，橡皮擦出底图、导出带上底图', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        localStorage.removeItem('notebook.sketchTool');
+        const canvas = document.getElementById('sketch-canvas');
+        document.getElementById('btn-sketch').click();
+        await wait(300);
+        const clr = document.getElementById('sketch-clear');
+        clr.click(); await wait(120); clr.click(); await wait(220);
+
+        // 造一张 200×100 的纯红假截图当底图
+        const mk = document.createElement('canvas');
+        mk.width = 200; mk.height = 100;
+        const m = mk.getContext('2d');
+        m.fillStyle = '#ff2d2d'; m.fillRect(0, 0, 200, 100);
+        const url = mk.toDataURL('image/png');
+        window.nbSketch.setBg(url);
+        await wait(320);
+        const bg1 = window.nbSketch.bg();
+
+        const rect = canvas.getBoundingClientRect();
+        const fire = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, {
+          pointerId: 71, pointerType: 'mouse', isPrimary: true, button: 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+          clientX: rect.left + x, clientY: rect.top + y, bubbles: true, cancelable: true,
+        }));
+        const info = window.nbSketch.canvasInfo();
+        const ctx = canvas.getContext('2d');
+        const pxAt = (lx, ly) => {
+          const k = info.scale * info.dpr;
+          return ctx.getImageData(Math.round(lx * k), Math.round(ly * k), 1, 1).data;
+        };
+        const cy = Math.round(bg1.y + bg1.h * 0.5);
+        const x0 = Math.round(bg1.x + 8);
+        const x1 = Math.round(bg1.x + bg1.w - 8);
+
+        // 粗黑笔横穿底图
+        const sizeEl = document.getElementById('sketch-size');
+        sizeEl.value = '24'; sizeEl.dispatchEvent(new Event('input', {bubbles: true}));
+        await wait(60);
+        document.querySelector('.swatch[data-color="#1f2937"]').click(); await wait(60);
+        document.querySelector('.sketch-btn[data-tool="pen"]').click(); await wait(80);
+        fire('pointerdown', x0, cy); fire('pointermove', Math.round((x0 + x1) / 2), cy); fire('pointermove', x1, cy); fire('pointerup', x1, cy);
+        await wait(160);
+        const underInk = pxAt(Math.round((x0 + x1) / 2), cy);
+
+        // 橡皮抹掉这一笔 → 应该重新露出红色底图（不是透明洞）
+        sizeEl.value = '40'; sizeEl.dispatchEvent(new Event('input', {bubbles: true}));
+        document.querySelector('.sketch-btn[data-tool="eraser"]').click(); await wait(80);
+        // 上一个用例可能把「整笔擦」开着了：这里要的是涂抹式橡皮，先关掉
+        const eaBtn = document.getElementById('sketch-erase-all');
+        if (eaBtn.classList.contains('on')) { eaBtn.click(); await wait(80); }
+        fire('pointerdown', x0, cy); fire('pointermove', Math.round((x0 + x1) / 2), cy); fire('pointermove', x1, cy); fire('pointerup', x1, cy);
+        await wait(160);
+        const afterErase = pxAt(Math.round((x0 + x1) / 2), cy);
+        const countAfterErase = window.nbSketch.count();
+
+        const svg = window.nbSketch.svg();
+        const blob = await window.nbSketch.exportBlob();
+        const bmp = await createImageBitmap(blob);
+
+        // 「去底图」按钮：底图没了，那块又变透明
+        document.getElementById('sketch-pic').click();
+        await wait(200);
+        const bgGone = window.nbSketch.bg();
+        const labelAfterRemove = document.getElementById('sketch-pic').textContent;
+        const cleared = pxAt(Math.round((x0 + x1) / 2), cy);
+
+        clr.click(); await wait(120); clr.click(); await wait(220);
+        document.querySelector('.sketch-btn[data-tool="pen"]').click();
+        sizeEl.value = '3'; sizeEl.dispatchEvent(new Event('input', {bubbles: true}));
+        document.getElementById('sketch-close').click(); await wait(120);
+        return {
+          bg: bg1, underInk: {r: underInk[0], a: underInk[3]}, afterErase: [afterErase[0], afterErase[1], afterErase[3]],
+          countAfterErase,
+          svgHasImage: /<image [^>]*href="data:image\\/png/.test(svg),
+          expW: bmp.width, expH: bmp.height, bgW: bg1.w,
+          bgGone, labelAfterRemove, clearedAlpha: cleared[3],
+          closed: document.getElementById('sketch').hidden,
+        };
+      })()`);
+      assert.equal(r.bg.has, true, '贴图后应该有底图');
+      assert.deepEqual(r.bg.nat, [200, 100], '底图原始尺寸应是 200×100');
+      assert.ok(r.bg.w > 0 && r.bg.h > 0, `底图要落进画布，实际 ${r.bg.w}×${r.bg.h}`);
+      assert.ok(r.underInk.a > 240 && r.underInk.r < 90, `粗笔盖在底图上应是不透明深色，实际 r=${r.underInk.r} a=${r.underInk.a}`);
+      assert.ok(r.afterErase[2] > 240, `橡皮擦完应是实心像素（露出底图），实际 alpha=${r.afterErase[2]}`);
+      assert.ok(r.afterErase[0] > 180 && r.afterErase[1] < 120, `橡皮擦完要露出红色底图，实际 rgb=${r.afterErase.join(',')}`);
+      assert.ok(r.countAfterErase >= 1, '橡皮抹过之后笔迹还在（橡皮是擦不是删）');
+      assert.equal(r.svgHasImage, true, 'SVG 里要内嵌底图');
+      assert.ok(r.expW >= Math.round(r.bgW * 2) - 4, `导出宽度应覆盖底图（底图 ${r.bgW} → 导出 ${r.expW}）`);
+      assert.ok(r.expH > 0, '导出高度要大于 0');
+      assert.equal(r.bgGone.has, false, '点「去底图」后底图应为空');
+      assert.equal(r.labelAfterRemove, '贴图', `去掉底图后按钮文案回到「贴图」，实际 ${r.labelAfterRemove}`);
+      assert.ok(r.clearedAlpha < 12, `去掉底图后那块应恢复透明，实际 alpha=${r.clearedAlpha}`);
+      assert.equal(r.closed, true, '测试结束画板要关掉');
+    });
+
     await t.test('未捕获异常会被记进 __nbErrors 并弹提示', async () => {
       const r = await evalJson(client, `(async () => {
         const before = window.__nbErrors.length;
@@ -1081,6 +1851,95 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
       assert.equal(r.grew, true, 'unhandledrejection 应被记录');
       assert.equal(r.kind, 'reject');
       assert.ok(/rejection/.test(r.message), `记录的消息不对：${r.message}`);
+    });
+
+    await t.test('主题浮层三选一（打勾 / 点选切换 / 向上弹出）', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const btn = document.getElementById('btn-theme');
+        const menu = document.getElementById('theme-menu');
+        if (!menu) return { error: '没有 #theme-menu' };
+        btn.click();
+        await wait(120);
+        const opened = !menu.hidden;
+        const items = Array.from(menu.querySelectorAll('[data-theme-pick]')).map((b) => b.dataset.themePick);
+        const ticked = Array.from(menu.querySelectorAll('[data-theme-pick].on')).map((b) => b.dataset.themePick);
+        const mRect = menu.getBoundingClientRect();
+        const bRect = btn.getBoundingClientRect();
+        const opensUp = mRect.bottom <= bRect.top + 2;      // 浮层底边在按钮上方
+        const inside = mRect.top >= 0 && mRect.bottom <= window.innerHeight + 1;
+        menu.querySelector('[data-theme-pick="paper"]').click();
+        await wait(240);
+        const themeNow = document.documentElement.dataset.theme;
+        const closed = menu.hidden;
+        const tickedAfter = Array.from(menu.querySelectorAll('[data-theme-pick].on')).map((b) => b.dataset.themePick);
+        // 还原：测试不该改变用户当前主题
+        menu.querySelector('[data-theme-pick="' + (localStorage.getItem('notebook.theme') || 'dark') + '"]');
+        applyTheme('dark');
+        await wait(120);
+        return { opened, items, ticked, opensUp, inside, themeNow, closed, tickedAfter };
+      })()`);
+      if (r.error) assert.fail(r.error);
+      assert.strictEqual(r.opened, true, '点主题按钮应打开浮层');
+      assert.deepStrictEqual(r.items, ['dark', 'light', 'paper'], `三个主题项不对：${r.items.join(',')}`);
+      assert.strictEqual(r.ticked.length, 1, '浮层里应当只有一个打勾项');
+      assert.strictEqual(r.opensUp, true, '浮层应向上弹（挂在底栏，向下会跑出窗口）');
+      assert.strictEqual(r.inside, true, '浮层应完整落在窗口内');
+      assert.strictEqual(r.themeNow, 'paper', '点暖纸应真的切过去');
+      assert.strictEqual(r.closed, true, '选完应自动收起');
+      assert.deepStrictEqual(r.tickedAfter, ['paper'], '打勾应跟着切到暖纸');
+    });
+
+    await t.test('搜索语法浮层：点一条把语法骨架写进搜索框', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const btn = document.getElementById('search-help');
+        const menu = document.getElementById('search-help-menu');
+        if (!menu) return { error: '没有 #search-help-menu' };
+        el.search.value = '';
+        btn.click();
+        await wait(120);
+        const opened = !menu.hidden;
+        const rows = menu.querySelectorAll('[data-help]').length;
+        menu.querySelector('[data-help="tag"]').click();
+        await wait(120);
+        const val = el.search.value;
+        const closed = menu.hidden;
+        el.search.value = '';
+        return { opened, rows, val, closed };
+      })()`);
+      if (r.error) assert.fail(r.error);
+      assert.strictEqual(r.opened, true, '点 ? 应打开语法浮层');
+      assert.ok(r.rows >= 5, `语法条目太少：${r.rows}`);
+      assert.strictEqual(r.val, 'tag:', `点 tag 那条应写入 tag:，实际 "${r.val}"`);
+      assert.strictEqual(r.closed, true, '选完应收起');
+    });
+
+    await t.test('预览图片带加载态标记，且不影响块签名（不触发整块重建）', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        applyMode('split');
+        await wait(700);
+        const imgs = Array.from(el.preview.querySelectorAll('img'));
+        if (!imgs.length) return { error: '预览里没有图片' };
+        const states = imgs.map((im) => im.dataset.img);
+        // 关键：data-img 不能进块签名，否则每张图加载完都会让整块重建
+        const sig = nodeSig(el.preview.children[0]);
+        const tpl = document.createElement('template');
+        tpl.innerHTML = mdToHtml(el.editor.value);
+        const fresh = tpl.content.children[0];
+        let same = true;
+        for (let i = 0; i < Math.min(el.preview.children.length, tpl.content.children.length); i += 1) {
+          if (nodeSig(el.preview.children[i]) !== nodeSig(tpl.content.children[i])) { same = false; break; }
+        }
+        return { states, hasFade: document.documentElement.classList.contains('nb-imgfade'), same };
+      })()`);
+      if (r.error) assert.fail(r.error);
+      assert.ok(r.hasFade, '应挂上 nb-imgfade，骨架样式才生效');
+      assert.ok(r.states.every((s) => s === 'ok' || s === 'load' || s === 'fail'),
+        `图片都应有加载态标记，实际 ${r.states.join(',')}`);
+      assert.ok(r.states.includes('ok'), '已加载完的图片应标 ok');
+      assert.strictEqual(r.same, true, '带 data-img 的 DOM 与重新渲染结果的块签名必须一致');
     });
   } finally {
     if (client) client.close();

@@ -1230,6 +1230,11 @@ init();
   if (!box) return;
   const canvas = document.getElementById('sketch-canvas');
   const ctx = canvas.getContext('2d');
+  /* 墨层：笔迹先画在这张同尺寸的离屏 canvas 上，再整体贴到主画布。
+     这样橡皮的 destination-out 只擦掉墨层，透出来的是底图（截图），
+     而不是在底图上打出一个透明洞 */
+  const ink = document.createElement('canvas');
+  const inkCtx = ink.getContext('2d');
   const sizeEl = document.getElementById('sketch-size');
   const whiteEl = document.getElementById('sketch-white');
   const openBtn = document.getElementById('btn-sketch');
@@ -1239,15 +1244,46 @@ init();
   let redoStack = [];
   let drawing = null;
   let moveState = null;      // 选择工具拖动中的状态
-  let selected = null;       // 当前选中的 stroke 下标
+  let transform = null;      // 拖四角缩放 / 拖顶上圆点旋转中的状态
+  let fillShapes = false;    // 新画的矩形 / 圆是否填充
+  let bgMode = 'none';       // 画布背景：none 无 / dots 点阵 / grid 网格
+  let bgImage = null;        // 底图（粘贴 / 挑一张截图当底图做批注）
+  let bgDataUrl = '';        // 底图的 dataURL，导出 SVG 时内嵌用
+  let bgBox = null;          // 底图在逻辑坐标里的落点（等比 contain 居中）
+  let fillBtn = null;        // 形状填充开关按钮
+  let snapOn = false;        // 网格吸附（画线 / 箭头 / 矩形 / 圆 对齐 24px 格）
+  let eraseWhole = false;    // 橡皮「整笔擦」模式
+  let insertScale = 1;       // 插入笔记时的图片宽度比例（1 / 0.75 / 0.5）
+  let lineStyle = 'solid';   // 形状线型：solid 实线 / dashed 虚线 / dotted 点线
+  let dashBtn = null;        // 线型按钮
+  let selected = [];         // 选中的 stroke 下标（可多选，Shift 加选 / Ctrl+A 全选）
   let tool = 'pen';
   let color = '#1f2937';
   let dpr = 1;
-  let cssW = 0;
-  let cssH = 0;
+  /* 逻辑画布（笔迹坐标都活在这个空间里）与屏幕缩放分开：
+     以前笔迹坐标 = 画布 CSS px，窗口一缩画布变小、内容就被裁掉了 */
+  let logical = { w: 0, h: 0 };
+  let viewScale = 1;
+  let aspect = 'fit';        // 'fit'（按窗口可用区比例） | '4:3' | '16:9'
+  let fitRatio = 0;          // 「适应」档的比例：单独存，不能用 logical 反推（切到固定比例后 logical 已被改掉）
+  let strokeScale = 1;       // 换比例时笔迹被缩过的累计倍数，回大画布时据此缩回去（不然越切越小）
+  let textSize = 20;         // 新文字的字号（跟笔粗脱钩）
+  const TEXT_SIZES = [14, 20, 28, 38];
+  let tsizeWrap = null;      // 字号控件的容器（下面初始化时再指向 DOM）
+  let tsizeBtns = [];
+  let tsizeKey = '';         // 上次同步过的状态，避免每次 redraw 都动 DOM
 
   function cloneStrokes(list) {
     return list.map((s) => ({ ...s, pts: (s.pts || []).map((p) => ({ x: p.x, y: p.y })) }));
+  }
+
+  /** 点绕 c 旋转 da 弧度 */
+  function rotatePoint(p, c, da) {
+    const cos = Math.cos(da);
+    const sin = Math.sin(da);
+    const dx = p.x - c.x;
+    const dy = p.y - c.y;
+    return { x: c.x + dx * cos - dy * sin, y: c.y + dx * sin + dy * cos };
   }
   function snapshot() {
     undoStack.push(cloneStrokes(strokes));
@@ -1255,9 +1291,20 @@ init();
     redoStack.length = 0;
   }
 
+  /* 高亮笔：同样的画法，但整条带半透明，盖在文字/图片上也看得清底下 */
+  const HL_ALPHA = 0.35;
+  /** 描边线型：实线 / 虚线 / 点线（点线用极小实线段 + 圆头端点画成圆点） */
+  function dashArray(s) {
+    const w = s.size || 3;
+    if (s.dash === 'dashed') return [w * 3, w * 2.4];
+    if (s.dash === 'dotted') return [0.01, w * 2.2];
+    return [];
+  }
+
   function prep(target, s, scale, eraserColor) {
     target.setTransform(scale, 0, 0, scale, 0, 0);
     if (s.tool === 'eraser') {
+      target.globalAlpha = 1;
       if (eraserColor) {
         target.globalCompositeOperation = 'source-over';
         target.strokeStyle = eraserColor;
@@ -1268,10 +1315,12 @@ init();
     } else {
       target.globalCompositeOperation = 'source-over';
       target.strokeStyle = s.color;
+      target.globalAlpha = s.tool === 'highlight' ? HL_ALPHA : 1;
     }
     target.lineWidth = s.size;
     target.lineCap = 'round';
     target.lineJoin = 'round';
+    target.setLineDash(dashArray(s));
   }
 
   function drawStroke(target, s, scale, eraserColor) {
@@ -1280,6 +1329,8 @@ init();
     if (s.type === 'text') {
       target.setTransform(scale, 0, 0, scale, 0, 0);
       target.globalCompositeOperation = 'source-over';
+      target.globalAlpha = 1;
+      target.setLineDash([]);
       target.fillStyle = s.color;
       target.font = s.size + 'px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
       target.textBaseline = 'top';
@@ -1317,26 +1368,52 @@ init();
     if (p1 && s.type === 'rect') {
       const x = Math.min(p0.x, p1.x);
       const y = Math.min(p0.y, p1.y);
+      const w = Math.abs(p1.x - p0.x);
+      const h = Math.abs(p1.y - p0.y);
+      if (s.fill) {
+        target.globalAlpha = 0.18;
+        target.fillStyle = s.color;
+        target.fillRect(x, y, w, h);
+        target.globalAlpha = 1;
+      }
       target.beginPath();
-      target.rect(x, y, Math.abs(p1.x - p0.x), Math.abs(p1.y - p0.y));
+      target.rect(x, y, w, h);
       target.stroke();
       return;
     }
     if (p1 && s.type === 'ellipse') {
+      const cx = (p0.x + p1.x) / 2;
+      const cy = (p0.y + p1.y) / 2;
+      const rx = Math.max(0.5, Math.abs(p1.x - p0.x) / 2);
+      const ry = Math.max(0.5, Math.abs(p1.y - p0.y) / 2);
       target.beginPath();
-      target.ellipse(
-        (p0.x + p1.x) / 2, (p0.y + p1.y) / 2,
-        Math.max(0.5, Math.abs(p1.x - p0.x) / 2), Math.max(0.5, Math.abs(p1.y - p0.y) / 2),
-        0, 0, Math.PI * 2,
-      );
+      target.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      if (s.fill) {
+        target.globalAlpha = 0.18;
+        target.fillStyle = s.color;
+        target.fill();
+        target.globalAlpha = 1;
+      }
       target.stroke();
       return;
     }
-    // 自由笔迹 / 橡皮
+    // 自由笔迹 / 橡皮：过中点的二次贝塞尔，比逐点 lineTo 少许多折角（画圈、写字更顺）
     target.beginPath();
     target.moveTo(p0.x, p0.y);
-    if (pts.length === 1) target.lineTo(p0.x + 0.01, p0.y);
-    for (let i = 1; i < pts.length; i += 1) target.lineTo(pts[i].x, pts[i].y);
+    if (pts.length === 1) {
+      target.lineTo(p0.x + 0.01, p0.y);
+    } else if (pts.length === 2) {
+      target.lineTo(pts[1].x, pts[1].y);
+    } else {
+      for (let i = 1; i < pts.length - 1; i += 1) {
+        const mx = (pts[i].x + pts[i + 1].x) / 2;
+        const my = (pts[i].y + pts[i + 1].y) / 2;
+        target.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+      }
+      const pre = pts[pts.length - 2];
+      const last = pts[pts.length - 1];
+      target.quadraticCurveTo(pre.x, pre.y, last.x, last.y);
+    }
     target.stroke();
   }
 
@@ -1375,47 +1452,343 @@ init();
   }
 
   /** 在画布上叠一层选中框（虚线 + 四角小方块），只画不存 */
+  const HANDLE_R = 6;          // 四角手柄的命中半径（逻辑坐标）
+  function selIndices() {
+    return selected.filter((i) => strokes[i]);
+  }
+  function selStrokes() {
+    return selIndices().map((i) => strokes[i]);
+  }
+  function isSel(i) {
+    return selected.includes(i);
+  }
+  function clearSel() {
+    selected = [];
+  }
+  /** 选中集合的外接框（没选中返回 null） */
+  function selBounds() {
+    const list = selStrokes();
+    if (!list.length) return null;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    list.forEach((s) => {
+      const b = strokeBounds(s);
+      x0 = Math.min(x0, b.x);
+      y0 = Math.min(y0, b.y);
+      x1 = Math.max(x1, b.x + b.w);
+      y1 = Math.max(y1, b.y + b.h);
+    });
+    return { x: x0, y: y0, w: Math.max(2, x1 - x0), h: Math.max(2, y1 - y0) };
+  }
+
+  /** 选中框四角 + 顶上旋转手柄的坐标（逻辑坐标） */
+  function selHandles(b) {
+    return {
+      corners: [
+        { x: b.x, y: b.y, corner: 'nw' },
+        { x: b.x + b.w, y: b.y, corner: 'ne' },
+        { x: b.x, y: b.y + b.h, corner: 'sw' },
+        { x: b.x + b.w, y: b.y + b.h, corner: 'se' },
+      ],
+      rotate: { x: b.x + b.w / 2, y: b.y - 26 },
+      center: { x: b.x + b.w / 2, y: b.y + b.h / 2 },
+    };
+  }
+
+  /** 点在缩放手柄 / 旋转手柄上了吗 */
+  function handleHit(p) {
+    const b = selBounds();
+    if (!b) return null;
+    const h = selHandles(b);
+    const near = (q, r) => Math.hypot(p.x - q.x, p.y - q.y) <= r;
+    if (near(h.rotate, HANDLE_R + 3)) return { kind: 'rotate', box: b };
+    for (const c of h.corners) if (near(c, HANDLE_R)) return { kind: 'scale', corner: c.corner, box: b };
+    return null;
+  }
+
   function drawSelection() {
-    if (selected == null) return;
-    const s = strokes[selected];
-    if (!s) { selected = null; return; }
-    const b = strokeBounds(s);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const list = selStrokes();
+    if (!list.length) { if (selected.length) clearSel(); return; }
+    const b = selBounds();
+    ctx.setTransform(dpr * viewScale, 0, 0, dpr * viewScale, 0, 0);
     ctx.globalCompositeOperation = 'source-over';
+    ctx.lineWidth = 1.5 / viewScale;
+    ctx.lineDashOffset = 0;
+    if (list.length > 1) {
+      // 多选：每条各自一个淡框，外面再套一个总框
+      ctx.strokeStyle = 'rgba(109, 92, 231, 0.45)';
+      ctx.setLineDash([3, 3]);
+      list.forEach((s) => {
+        const sb = strokeBounds(s);
+        ctx.strokeRect(sb.x - 3, sb.y - 3, sb.w + 6, sb.h + 6);
+      });
+    }
     ctx.strokeStyle = 'rgba(109, 92, 231, 0.95)';
-    ctx.lineWidth = 1.5;
     ctx.setLineDash([5, 4]);
     ctx.strokeRect(b.x - 5, b.y - 5, b.w + 10, b.h + 10);
     ctx.setLineDash([]);
-    ctx.fillStyle = 'rgba(109, 92, 231, 0.95)';
+    const h = selHandles(b);
+    // 旋转手柄：一根短线 + 一个小圆
+    ctx.strokeStyle = 'rgba(109, 92, 231, 0.75)';
+    ctx.beginPath();
+    ctx.moveTo(h.rotate.x, b.y - 5);
+    ctx.lineTo(h.rotate.x, h.rotate.y + 4);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.beginPath();
+    ctx.arc(h.rotate.x, h.rotate.y, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(109, 92, 231, 0.95)';
+    ctx.stroke();
+    // 四角：白底 + 紫边，跟旋转手柄统一
     const cs = 5;
-    [[b.x - 5, b.y - 5], [b.x + b.w + 5, b.y - 5], [b.x - 5, b.y + b.h + 5], [b.x + b.w + 5, b.y + b.h + 5]]
-      .forEach(([x, y]) => ctx.fillRect(x - cs / 2, y - cs / 2, cs, cs));
+    ctx.fillStyle = 'rgba(109, 92, 231, 0.95)';
+    h.corners.forEach((c) => ctx.fillRect(c.x - cs / 2, c.y - cs / 2, cs, cs));
+  }
+
+  /** 底图按等比缩放进画布、居中（换比例 / 窗口变化都重新算） */
+  function fitBgBox() {
+    if (!bgImage || !logical.w || !logical.h) { bgBox = null; return; }
+    const natW = bgImage.naturalWidth || bgImage.width;
+    const natH = bgImage.naturalHeight || bgImage.height;
+    const r = natH ? natW / natH : 1;
+    let w = logical.w;
+    let h = w / r;
+    if (h > logical.h) { h = logical.h; w = h * r; }
+    bgBox = { x: (logical.w - w) / 2, y: (logical.h - h) / 2, w, h };
+  }
+
+  function drawBg(target, scale) {
+    if (!bgImage || !bgBox) return;
+    target.setTransform(scale, 0, 0, scale, 0, 0);
+    target.globalAlpha = 1;
+    target.globalCompositeOperation = 'source-over';
+    target.setLineDash([]);
+    target.drawImage(bgImage, bgBox.x, bgBox.y, bgBox.w, bgBox.h);
+  }
+
+  /** 把墨层贴到主画布上层（底图在下、笔迹在上） */
+  function composite() {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawBg(ctx, dpr * viewScale);
+    if (ink.width > 1 && ink.height > 1) ctx.drawImage(ink, 0, 0);
   }
 
   function redraw() {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    strokes.forEach((s) => drawStroke(ctx, s, dpr, null));
+    inkCtx.setTransform(1, 0, 0, 1, 0, 0);
+    inkCtx.globalAlpha = 1;
+    inkCtx.globalCompositeOperation = 'source-over';
+    inkCtx.clearRect(0, 0, ink.width, ink.height);
+    strokes.forEach((s) => drawStroke(inkCtx, s, dpr * viewScale, null));
+    composite();
     drawSelection();
+    syncHistoryButtons();
+    syncTextSizeUI();
+    syncFillUI();
+    syncDashUI();
+    syncPicBtn();
+  }
+
+  /* 撤销/重做栈空了就把按钮灰掉——不用点了才知道没得撤 */
+  const undoBtn = document.getElementById('sketch-undo');
+  const redoBtn = document.getElementById('sketch-redo');
+  function syncHistoryButtons() {
+    undoBtn.disabled = !undoStack.length;
+    redoBtn.disabled = !redoStack.length;
+  }
+
+  /* ---- 画布尺寸：逻辑尺寸固定，屏幕尺寸按比例塞进可用区 ---- */
+  const stage = canvas.parentElement;
+
+  function stageBox() {
+    const cs = getComputedStyle(stage);
+    const w = Math.max(40, stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
+    const h = Math.max(40, stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom));
+    return { w, h };
+  }
+
+  /** 当前比例：固定档返回数字；'fit' 返回单独记住的窗口比例（0 = 首屏直接铺满） */
+  function ratioOf() {
+    if (aspect === '4:3') return 4 / 3;
+    if (aspect === '16:9') return 16 / 9;
+    return fitRatio || 0;
+  }
+
+  /** 此刻舞台可用区的宽高比 */
+  function stageRatio() {
+    const a = stageBox();
+    return a.h > 0 ? a.w / a.h : 0;
+  }
+
+  function layoutBox() {
+    const avail = stageBox();
+    const r = ratioOf();
+    if (!r) return { w: Math.round(avail.w), h: Math.round(avail.h) };
+    let w = avail.w;
+    let h = w / r;
+    if (h > avail.h) { h = avail.h; w = h * r; }
+    return { w: Math.round(w), h: Math.round(h) };
+  }
+
+  /** 打开画板 / 换比例时重新定逻辑尺寸（此时 1:1，笔迹坐标 = 屏幕 px） */
+  function applyLogical() {
+    const b = layoutBox();
+    logical = { w: Math.max(40, b.w), h: Math.max(40, b.h) };
+    viewScale = 1;
+    fitBgBox();          // 底图跟着新画布重新等比铺一遍
+  }
+
+  /** 换比例时把已有笔迹等比缩进新画布（撤销可回退） */
+  function rescaleStrokes(k) {
+    if (!k || !Number.isFinite(k) || Math.abs(k - 1) < 0.001) return;
+    strokes.forEach((s) => {
+      s.pts = (s.pts || []).map((p) => ({ x: p.x * k, y: p.y * k }));
+      if (s.size) s.size *= k;
+    });
+  }
+
+  /** 笔迹当前占到的右下角范围（左上贴 0），用来算还该不该缩 */
+  function contentExtent() {
+    let mx = 0;
+    let my = 0;
+    strokes.forEach((s) => (s.pts || []).forEach((p) => {
+      if (p.x > mx) mx = p.x;
+      if (p.y > my) my = p.y;
+    }));
+    return { w: mx, h: my };
+  }
+
+  /** 换比例时按「设计尺寸」重新算缩放：画布不够大就缩，回到大画布能放大回原样 */
+  function fitStrokesToLogical() {
+    const e = contentExtent();
+    if (!strokes.length || e.w < 1 || e.h < 1) return;
+    const d = { w: e.w / strokeScale, h: e.h / strokeScale };   // 1 倍时的原始尺寸
+    const next = Math.min(1, logical.w / d.w, logical.h / d.h);
+    rescaleStrokes(next / strokeScale);
+    strokeScale = next;
   }
 
   function syncSize() {
-    if (box.hidden) return;
+    if (box.hidden || !logical.w) return;
+    const b = layoutBox();
+    canvas.style.width = b.w + 'px';
+    canvas.style.height = b.h + 'px';
     const rect = canvas.getBoundingClientRect();
     if (rect.width < 8 || rect.height < 8) return;
-    const nextDpr = Math.min(2, window.devicePixelRatio || 1);
-    cssW = Math.round(rect.width);
-    cssH = Math.round(rect.height);
-    dpr = nextDpr;
-    canvas.width = Math.round(cssW * dpr);
-    canvas.height = Math.round(cssH * dpr);
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.max(1, Math.round(rect.width * dpr));
+    canvas.height = Math.max(1, Math.round(rect.height * dpr));
+    ink.width = canvas.width;
+    ink.height = canvas.height;
+    viewScale = rect.width / logical.w;
     redraw();
   }
 
+  /* 吸附只作用于「拖出来的几何图形」，手绘 / 文字 / 选择拖动不受影响，
+     否则笔尖每 24px 一跳，写字画画会变成折线 */
+  const SNAP_TOOLS = new Set(['line', 'arrow', 'rect', 'ellipse']);
+  const SNAP_GRID = 24;      // 和画布背景网格的 background-size 一致
+
   function pos(ev) {
     const rect = canvas.getBoundingClientRect();
-    return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+    let sx = ev.clientX - rect.left;
+    let sy = ev.clientY - rect.top;
+    if (snapOn && SNAP_TOOLS.has(tool)) {
+      sx = Math.round(sx / SNAP_GRID) * SNAP_GRID;
+      sy = Math.round(sy / SNAP_GRID) * SNAP_GRID;
+    }
+    return { x: sx / viewScale, y: sy / viewScale };
+  }
+
+  /* 比例三选一：适应 / 4:3 / 16:9 */
+  const ratioBtns = [...document.querySelectorAll('.ratio-btn')];
+  const ASPECT_KEY = 'notebook.sketchAspect';
+  try {
+    const saved = localStorage.getItem(ASPECT_KEY);
+    if (saved === 'fit' || saved === '4:3' || saved === '16:9') aspect = saved;
+  } catch { /* 隐私模式忽略 */ }
+
+  function syncRatioButtons() {
+    ratioBtns.forEach((b) => b.classList.toggle('on', b.dataset.ratio === aspect));
+  }
+
+  function setAspect(next) {
+    if (!next || next === aspect) return;
+    if (box.hidden) { aspect = next; syncRatioButtons(); return; }
+    const old = { ...logical };
+    if (next === 'fit') fitRatio = stageRatio();   // 回「适应」= 按此刻窗口重新铺满
+    aspect = next;
+    syncRatioButtons();
+    try { localStorage.setItem(ASPECT_KEY, aspect); } catch { /* 忽略 */ }
+    applyLogical();
+    if (strokes.length && old.w && old.h) {
+      snapshot();
+      fitStrokesToLogical();
+      clearSel();
+    }
+    syncSize();
+  }
+
+  ratioBtns.forEach((b) => b.addEventListener('click', () => setAspect(b.dataset.ratio)));
+  syncRatioButtons();
+
+  /* ---- 背景：无 / 点阵 / 网格，只画在 canvas 的 CSS 背景上，不进导出图 ---- */
+  const BG_KEY = 'notebook.sketchBg';
+  const bgBtn = document.getElementById('sketch-bg');
+  const BG_MODES = ['none', 'dots', 'grid'];
+  const BG_LABEL = { none: '背景', dots: '背景·点阵', grid: '背景·网格' };
+  try {
+    const sv = localStorage.getItem(BG_KEY);
+    if (BG_MODES.includes(sv)) bgMode = sv;
+  } catch { /* 隐私模式忽略 */ }
+  function applyBg() {
+    canvas.classList.toggle('bg-dots', bgMode === 'dots');
+    canvas.classList.toggle('bg-grid', bgMode === 'grid');
+    if (bgBtn) {
+      bgBtn.textContent = BG_LABEL[bgMode];
+      bgBtn.classList.toggle('on', bgMode !== 'none');
+    }
+  }
+  if (bgBtn) {
+    bgBtn.addEventListener('click', () => {
+      bgMode = BG_MODES[(BG_MODES.indexOf(bgMode) + 1) % BG_MODES.length];
+      try { localStorage.setItem(BG_KEY, bgMode); } catch { /* 忽略 */ }
+      applyBg();
+      toast(bgMode === 'none' ? '画布背景：无' : (bgMode === 'dots' ? '画布背景：点阵' : '画布背景：网格'));
+    });
+  }
+  applyBg();
+
+  /* ---- 形状填充：矩形 / 圆画成半透明实心 ---- */
+  fillBtn = document.getElementById('sketch-fill');
+  function syncFillUI() {
+    if (!fillBtn) return;
+    const shapes = selStrokes().filter((s) => s.type === 'rect' || s.type === 'ellipse');
+    fillBtn.classList.toggle('is-dim', !(tool === 'rect' || tool === 'ellipse' || shapes.length));
+    fillBtn.classList.toggle('on', shapes.length ? shapes.every((s) => s.fill) : fillShapes);
+  }
+  if (fillBtn) {
+    fillBtn.addEventListener('click', () => {
+      const shapes = selStrokes().filter((s) => s.type === 'rect' || s.type === 'ellipse');
+      if (shapes.length) {
+        const next = !shapes.every((s) => s.fill);
+        snapshot();
+        shapes.forEach((s) => { s.fill = next; });
+        fillShapes = next;
+        redraw();
+        toast(next ? '已填充选中的形状' : '已改成只描边');
+      } else {
+        fillShapes = !fillShapes;
+        redraw();
+        toast(fillShapes ? '新画的形状会半透明填充' : '新画的形状只描边');
+      }
+      saveToolState();
+    });
   }
 
   canvas.addEventListener('pointerdown', (ev) => {
@@ -1423,41 +1796,120 @@ init();
     ev.preventDefault();
     if (tool === 'select') {
       const p = pos(ev);
-      const idx = hitTest(p);
-      selected = idx >= 0 ? idx : null;
-      if (idx >= 0) {
+      const h = handleHit(p);
+      if (h) {                       // 拖四角缩放 / 拖顶上小圆旋转
         snapshot();
-        moveState = { idx, start: p, orig: cloneStrokes([strokes[idx]])[0] };
-        canvas.style.cursor = 'grabbing';
-      } else {
-        canvas.style.cursor = 'default';
+        const list = selStrokes();
+        transform = {
+          kind: h.kind,
+          corner: h.corner,
+          box: h.box,
+          center: selHandles(h.box).center,
+          start: p,
+          ang0: Math.atan2(p.y - selHandles(h.box).center.y, p.x - selHandles(h.box).center.x),
+          orig: list.map((s) => ({ s, copy: cloneStrokes([s])[0] })),
+        };
+        canvas.style.cursor = h.kind === 'rotate' ? 'grabbing' : 'nwse-resize';
+        return;
       }
+      const idx = hitTest(p);
+      if (idx < 0) {
+        clearSel();
+        canvas.style.cursor = 'default';
+        redraw();
+        return;
+      }
+      if (ev.shiftKey) {
+        selected = isSel(idx) ? selected.filter((i) => i !== idx) : [...selected, idx].sort((a, b) => a - b);
+        if (!selected.length) { redraw(); return; }
+      } else if (!isSel(idx)) {
+        selected = [idx];
+      }
+      snapshot();
+      moveState = { start: p, indices: selIndices(), orig: selStrokes().map((s) => cloneStrokes([s])[0]) };
+      canvas.style.cursor = 'grabbing';
       redraw();
       return;
     }
     if (tool === 'text') { askText(pos(ev)); return; }
+    /* 橡皮「整笔擦」：点中哪条就整条删掉，不再留像素级残渣 */
+    if (tool === 'eraser' && eraseWhole) {
+      const hit = hitTest(pos(ev));
+      if (hit < 0) { toast('这一下没点中笔迹'); return; }
+      snapshot();
+      strokes.splice(hit, 1);
+      clearSel();
+      redraw();
+      toast('删掉一条笔迹（Ctrl+Z 可撤回）');
+      return;
+    }
     try { canvas.setPointerCapture(ev.pointerId); } catch { /* 忽略 */ }
     snapshot();
-    const type = tool === 'eraser' ? 'pen' : tool;
-    drawing = { type, tool, color, size: Number(sizeEl.value) || 3, pts: [pos(ev)] };
+    const type = (tool === 'eraser' || tool === 'highlight') ? 'pen' : tool;
+    const baseSize = Number(sizeEl.value) || 3;
+    // 高亮笔按笔粗放大到 4 倍（最少 12px），否则半透明细线看着像没画上
+    const strokeSize = tool === 'highlight' ? Math.max(12, baseSize * 4) : baseSize;
+    drawing = {
+      type, tool, color, size: strokeSize, pts: [pos(ev)], fill: fillShapes,
+      dash: (tool === 'line' || tool === 'arrow' || tool === 'rect' || tool === 'ellipse') ? lineStyle : 'solid',
+    };
     strokes.push(drawing);
     if (type === 'pen') redraw();
   });
 
   canvas.addEventListener('pointermove', (ev) => {
     const p = pos(ev);
+    if (transform) {
+      if (transform.kind === 'rotate') {
+        const ang = Math.atan2(p.y - transform.center.y, p.x - transform.center.x);
+        const da = ang - transform.ang0;
+        transform.orig.forEach(({ s, copy }) => {
+          s.pts = copy.pts.map((q) => rotatePoint(q, transform.center, da));
+        });
+      } else {
+        const b = transform.box;
+        const c = transform.center;
+        // 用「对角不动、拖角移动」的方式算缩放比，X/Y 各自独立
+        const fixed = { x: transform.corner.includes('w') ? b.x + b.w : b.x, y: transform.corner.includes('n') ? b.y + b.h : b.y };
+        const baseX = transform.corner.includes('w') ? c.x - b.x : b.x + b.w - c.x;
+        const baseY = transform.corner.includes('n') ? c.y - b.y : b.y + b.h - c.y;
+        const nowX = transform.corner.includes('w') ? c.x - p.x : p.x - c.x;
+        const nowY = transform.corner.includes('n') ? c.y - p.y : p.y - c.y;
+        let sx = baseX > 1 ? nowX / baseX : 1;
+        let sy = baseY > 1 ? nowY / baseY : 1;
+        const keep = ev.shiftKey;              // Shift：等比缩放
+        if (keep) {
+          const k = Math.max(sx, sy);
+          sx = k;
+          sy = k;
+        }
+        if (!Number.isFinite(sx) || sx < 0.02) sx = 0.02;
+        if (!Number.isFinite(sy) || sy < 0.02) sy = 0.02;
+        transform.fixed = fixed;
+        transform.orig.forEach(({ s, copy }) => {
+          s.pts = copy.pts.map((q) => ({ x: c.x + (q.x - c.x) * sx, y: c.y + (q.y - c.y) * sy }));
+          if (copy.size && s.type === 'text') s.size = Math.max(6, copy.size * Math.min(sx, sy));
+        });
+      }
+      redraw();
+      return;
+    }
     if (moveState) {
       const dx = p.x - moveState.start.x;
       const dy = p.y - moveState.start.y;
-      const s = strokes[moveState.idx];
-      if (s) {
-        s.pts = moveState.orig.pts.map((q) => ({ x: q.x + dx, y: q.y + dy }));
-        redraw();
-      }
+      moveState.indices.forEach((idx, k) => {
+        const s = strokes[idx];
+        const orig = moveState.orig[k];
+        if (s && orig) s.pts = orig.pts.map((q) => ({ x: q.x + dx, y: q.y + dy }));
+      });
+      redraw();
       return;
     }
     if (!drawing) {
-      if (tool === 'select') canvas.style.cursor = hitTest(p) >= 0 ? 'grab' : 'default';
+      if (tool === 'select') {
+        const h = handleHit(p);
+        canvas.style.cursor = h ? (h.kind === 'rotate' ? 'grab' : 'nwse-resize') : (hitTest(p) >= 0 ? 'grab' : 'default');
+      }
       return;
     }
     if (drawing.type === 'pen') {
@@ -1465,7 +1917,10 @@ init();
       if (!last) return;
       if (Math.hypot(p.x - last.x, p.y - last.y) < 1.2) return;
       drawing.pts.push(p);
-      drawStroke(ctx, { tool: drawing.tool, type: 'pen', color: drawing.color, size: drawing.size, pts: [last, p] }, dpr, null);
+      // 高亮笔是半透明的：不能像画笔那样只补画新的一段，否则段与段接缝处会叠成两倍深
+      if (drawing.tool === 'highlight') { redraw(); return; }
+      drawStroke(inkCtx, { tool: drawing.tool, type: 'pen', color: drawing.color, size: drawing.size, pts: [last, p] }, dpr * viewScale, null);
+      composite();
       return;
     }
     // 形状：拖动时整幅重画，让预览跟手
@@ -1485,6 +1940,11 @@ init();
   });
 
   const endDraw = () => {
+    if (transform) {
+      transform = null;
+      canvas.style.cursor = tool === 'select' ? 'default' : 'crosshair';
+      return;
+    }
     if (moveState) {
       moveState = null;
       canvas.style.cursor = tool === 'select' ? 'default' : 'crosshair';
@@ -1504,8 +1964,44 @@ init();
   canvas.addEventListener('pointerup', endDraw);
   canvas.addEventListener('pointercancel', endDraw);
 
-  /* ---- 文字：点一下弹输入框，回车落字 ---- */
+  /* ---- 文字：点一下弹输入框，回车落字；字号独立（默认中号 20），双击已有的字可就地改 ---- */
   let textInput = null;
+  tsizeWrap = document.getElementById('sketch-textsize');
+  tsizeBtns = tsizeWrap ? [...tsizeWrap.querySelectorAll('.tsize-btn')] : [];
+
+  /* 字号控件只在「文字工具」或「选中了文字」时露出来 */
+  function syncTextSizeUI() {
+    if (!tsizeWrap) return;
+    const texts = selStrokes().filter((s) => s.type === 'text');
+    const selText = texts.length ? texts[0] : null;
+    const cur = selText ? selText.size : textSize;
+    const key = (tool === 'text' || selText ? '1' : '0') + '|' + cur + '|' + texts.length;
+    if (key === tsizeKey) return;
+    tsizeKey = key;
+    tsizeWrap.hidden = !(tool === 'text' || selText);
+    let nearest = TEXT_SIZES[1];
+    tsizeBtns.forEach((b) => {
+      if (Math.abs(Number(b.dataset.tsize) - cur) < Math.abs(nearest - cur)) nearest = Number(b.dataset.tsize);
+    });
+    tsizeBtns.forEach((b) => b.classList.toggle('on', Number(b.dataset.tsize) === nearest));
+  }
+
+  tsizeBtns.forEach((b) => {
+    b.addEventListener('click', () => {
+      const n = Number(b.dataset.tsize);
+      textSize = n;
+      const texts = selStrokes().filter((s) => s.type === 'text' && s.size !== n);
+      if (texts.length) {
+        snapshot();
+        texts.forEach((s) => { s.size = n; });
+        redraw();
+      } else {
+        syncTextSizeUI();
+      }
+      saveToolState();
+    });
+  });
+
   function finishText(commit) {
     if (!textInput) return;
     const input = textInput.el;
@@ -1514,63 +2010,139 @@ init();
     input.remove();
     const value = input.value.trim();
     if (!commit || !value) return;
+    if (meta.index != null) {
+      const old = strokes[meta.index];
+      if (!old || old.type !== 'text') return;
+      if (old.text === value) return;      // 没改就不压撤销
+      snapshot();
+      old.text = value;
+      redraw();
+      return;
+    }
     snapshot();
     strokes.push({ type: 'text', tool: 'text', color: meta.color, size: meta.size, text: value, pts: [{ x: meta.x, y: meta.y }] });
     redraw();
   }
 
-  function askText(p) {
+  /** editIndex 给了就是编辑已有的那条文字，否则新建 */
+  function askText(p, editIndex) {
     finishText(true);
+    const target = editIndex != null ? strokes[editIndex] : null;
+    const size = target ? target.size : textSize;
+    const col = target ? target.color : color;
+    const at = target && target.pts[0] ? target.pts[0] : p;
     const boxRect = box.getBoundingClientRect();
     const cRect = canvas.getBoundingClientRect();
-    const size = 10 + (Number(sizeEl.value) || 3) * 2;
     const input = document.createElement('input');
     input.className = 'sketch-text-input';
     input.type = 'text';
-    input.style.left = (cRect.left - boxRect.left + p.x) + 'px';
-    input.style.top = (cRect.top - boxRect.top + p.y) + 'px';
-    input.style.fontSize = size + 'px';
-    input.style.color = color;
+    input.style.left = (cRect.left - boxRect.left + at.x * viewScale) + 'px';
+    input.style.top = (cRect.top - boxRect.top + at.y * viewScale) + 'px';
+    input.style.fontSize = (size * viewScale) + 'px';
+    input.style.color = col;
+    if (target) input.value = target.text || '';
     box.appendChild(input);
-    textInput = { el: input, meta: { x: p.x, y: p.y, color, size } };
+    textInput = { el: input, meta: { x: at.x, y: at.y, color: col, size, index: target ? editIndex : null } };
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); finishText(true); }
       else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finishText(false); }
     });
-    input.addEventListener('blur', () => finishText(true));
-    requestAnimationFrame(() => input.focus());
+    input.addEventListener('blur', () => {
+      // 失焦只提醒、不提交：免得误点工具栏或画布别处就把半截词落字
+      if (textInput) toast('文字还没落字：回车确认，Esc 取消');
+    });
+    requestAnimationFrame(() => {
+      input.focus();
+      const end = input.value.length;
+      try { input.setSelectionRange(end, end); } catch { /* 忽略 */ }
+    });
   }
+
+  /* 双击一条已有的字 → 就地改内容（字号/颜色沿用这条自己的） */
+  canvas.addEventListener('dblclick', (ev) => {
+    if (ev.button !== 0 && ev.pointerType !== 'touch') return;
+    const idx = hitTest(pos(ev));
+    if (idx < 0 || strokes[idx].type !== 'text') return;
+    ev.preventDefault();
+    selected = [idx];
+    tool = 'select';
+    document.querySelectorAll('.sketch-btn[data-tool]').forEach((x) => x.classList.toggle('on', x.dataset.tool === 'select'));
+    askText(pos(ev), idx);
+    redraw();
+  });
 
   function undo() {
     if (!undoStack.length) { toast('没有可撤销的操作'); return; }
     redoStack.push(cloneStrokes(strokes));
     strokes = undoStack.pop();
-    selected = null;
+    clearSel();
     redraw();
   }
   function redo() {
     if (!redoStack.length) { toast('没有可重做的操作'); return; }
     undoStack.push(cloneStrokes(strokes));
     strokes = redoStack.pop();
-    selected = null;
+    clearSel();
     redraw();
   }
 
   function deleteSelected() {
-    if (selected == null) return false;
-    if (!strokes[selected]) { selected = null; return false; }
+    const idxs = selIndices();
+    if (!idxs.length) return false;
     snapshot();
-    strokes.splice(selected, 1);
-    selected = null;
+    idxs.sort((a, b) => b - a).forEach((i) => strokes.splice(i, 1));
+    clearSel();
     redraw();
     return true;
   }
+  /* ---- 画板内复制 / 粘贴所选的笔（不碰系统剪贴板，纯内存） ---- */
+  let sketchClip = [];        // 复制下来的一组 stroke
+  let pasteCount = 0;         // 连续粘贴往右下错开的次数
+
+  function copySelected() {
+    const list = selStrokes();
+    if (!list.length) { toast('先切到选择工具点中笔迹再 Ctrl+C'); return false; }
+    sketchClip = cloneStrokes(list);
+    pasteCount = 0;
+    toast(list.length > 1 ? ('已复制 ' + list.length + ' 条，Ctrl+V 粘一份') : '已复制这一笔，Ctrl+V 粘一份');
+    return true;
+  }
+
+  function pasteClip() {
+    if (!sketchClip.length) { toast('还没复制过笔迹'); return false; }
+    // 每次往下错开一点，连按 Ctrl+V 不会完全叠在一起
+    const step = 16 * (pasteCount + 1);
+    const copies = cloneStrokes(sketchClip);
+    copies.forEach((s) => { s.pts = s.pts.map((q) => ({ x: q.x + step, y: q.y + step })); });
+    // 别飘出画布：整组按最外沿超出的量一起拉回来
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    copies.forEach((s) => {
+      const b = strokeBounds(s);
+      x1 = Math.max(x1, b.x + b.w);
+      y1 = Math.max(y1, b.y + b.h);
+    });
+    const dx = x1 > logical.w ? logical.w - x1 : 0;
+    const dy = y1 > logical.h ? logical.h - y1 : 0;
+    if (dx || dy) copies.forEach((s) => { s.pts = s.pts.map((q) => ({ x: q.x + dx, y: q.y + dy })); });
+    snapshot();
+    const first = strokes.length;
+    copies.forEach((s) => strokes.push(s));
+    pasteCount += 1;
+    selected = copies.map((_, k) => first + k);
+    tool = 'select';
+    document.querySelectorAll('.sketch-btn[data-tool]').forEach((x) => x.classList.toggle('on', x.dataset.tool === 'select'));
+    canvas.style.cursor = 'default';
+    redraw();
+    toast(copies.length > 1 ? ('已粘贴 ' + copies.length + ' 条（可拖动或方向键挪位置）') : '已粘贴一份（可拖动或方向键挪位置）');
+    return true;
+  }
+
   function nudgeSelected(dx, dy) {
-    if (selected == null) return false;
-    const s = strokes[selected];
-    if (!s) { selected = null; return false; }
+    const list = selStrokes();
+    if (!list.length) return false;
     if (!nudgeSelected.armed) { snapshot(); nudgeSelected.armed = true; setTimeout(() => { nudgeSelected.armed = false; }, 600); }
-    s.pts = s.pts.map((q) => ({ x: q.x + dx, y: q.y + dy }));
+    list.forEach((s) => { s.pts = s.pts.map((q) => ({ x: q.x + dx, y: q.y + dy })); });
     redraw();
     return true;
   }
@@ -1588,7 +2160,8 @@ init();
     clearArmedAt = 0;
     snapshot();
     strokes = [];
-    selected = null;
+    strokeScale = 1;
+    clearSel();
     redraw();
     toast('已清空');
   });
@@ -1596,19 +2169,36 @@ init();
   document.querySelectorAll('.sketch-btn[data-tool]').forEach((b) => {
     b.addEventListener('click', () => {
       tool = b.dataset.tool;
-      if (tool !== 'select') { selected = null; }
+      if (tool !== 'select') { clearSel(); }
       canvas.style.cursor = tool === 'select' ? 'default' : 'crosshair';
       document.querySelectorAll('.sketch-btn[data-tool]').forEach((x) => x.classList.toggle('on', x === b));
+      syncEraseAllUI();
       redraw();
+      saveToolState();
     });
   });
 
   document.querySelectorAll('.swatch').forEach((b) => {
     b.addEventListener('click', () => {
+      if (b.classList.contains('swatch-custom')) return;   // 自定义那格交给 input 自己
       color = b.dataset.color;
+      colorInput.value = color;
       document.querySelectorAll('.swatch').forEach((x) => x.classList.toggle('on', x === b));
+      saveToolState();
     });
   });
+
+  /* 自定义取色：input[type=color] 铺满那格圆点，取完把圆点本身染成新颜色并置为选中 */
+  const colorInput = document.getElementById('sketch-color');
+  const colorWrap = document.getElementById('sketch-color-wrap');
+  if (colorInput && colorWrap) {
+    colorInput.addEventListener('input', () => {
+      color = colorInput.value;
+      colorWrap.style.background = color;       // 取完色这格就变成当前颜色
+      document.querySelectorAll('.swatch').forEach((x) => x.classList.toggle('on', x === colorWrap));
+      saveToolState();
+    });
+  }
 
   function stamp() {
     const d = new Date();
@@ -1616,20 +2206,154 @@ init();
     return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
   }
 
+  /** 所有笔迹并起来的外接框：导出时按它裁掉四周空白（有底图时把整张底图算进去） */
+  function contentBox() {
+    if (!strokes.length && !bgBox) return null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    if (bgBox) {
+      x0 = bgBox.x; y0 = bgBox.y;
+      x1 = bgBox.x + bgBox.w; y1 = bgBox.y + bgBox.h;
+    }
+    strokes.forEach((s) => {
+      const b = strokeBounds(s);
+      x0 = Math.min(x0, b.x);
+      y0 = Math.min(y0, b.y);
+      x1 = Math.max(x1, b.x + b.w);
+      y1 = Math.max(y1, b.y + b.h);
+    });
+    return { x0, y0, x1, y1 };
+  }
+
+  let exportSize = { w: 0, h: 0 };
+
+  /** 导出用的裁剪框（PNG / SVG 共用）：内容外接框 + 16px，再夹在画布内 */
+  function exportBox() {
+    const b = contentBox();
+    const pad = 16;
+    const x = Math.max(0, Math.floor((b ? b.x0 : 0) - pad));
+    const y = Math.max(0, Math.floor((b ? b.y0 : 0) - pad));
+    const right = Math.min(logical.w, Math.ceil((b ? b.x1 : logical.w) + pad));
+    const bottom = Math.min(logical.h, Math.ceil((b ? b.y1 : logical.h) + pad));
+    return { x, y, w: Math.max(8, right - x), h: Math.max(8, bottom - y) };
+  }
+
   function exportBlob() {
     const scale = 2;
-    const out = document.createElement('canvas');
-    out.width = Math.max(1, Math.round(cssW * scale));
-    out.height = Math.max(1, Math.round(cssH * scale));
-    const octx = out.getContext('2d');
+    // 以前是整幅画布导出：点两笔也带一大片白边，插进笔记特别占版面。
+    // 现在按内容外接框裁，四边留 16px，再夹在画布范围内。
+    const { x, y, w, h } = exportBox();
+
+    const full = document.createElement('canvas');
+    full.width = Math.max(1, Math.round(logical.w * scale));
+    full.height = Math.max(1, Math.round(logical.h * scale));
+    const fctx = full.getContext('2d');
     const white = whiteEl.checked;
-    if (white) { octx.fillStyle = '#fff'; octx.fillRect(0, 0, out.width, out.height); }
-    strokes.forEach((s) => drawStroke(octx, s, scale, white ? '#fff' : null));
+    if (white) { fctx.fillStyle = '#fff'; fctx.fillRect(0, 0, full.width, full.height); }
+    // 底图在下、笔迹在上；橡皮是墨层上的 destination-out，所以擦掉的地方露出的是底图
+    drawBg(fctx, scale);
+    if (ink.width > 1 && ink.height > 1) {
+      fctx.setTransform(1, 0, 0, 1, 0, 0);
+      fctx.globalAlpha = 1;
+      fctx.globalCompositeOperation = 'source-over';
+      fctx.drawImage(ink, 0, 0, full.width, full.height);
+    }
+
+    const out = document.createElement('canvas');
+    out.width = Math.max(1, Math.round(w * scale));
+    out.height = Math.max(1, Math.round(h * scale));
+    const octx = out.getContext('2d');
+    octx.drawImage(full,
+      Math.round(x * scale), Math.round(y * scale), out.width, out.height,
+      0, 0, out.width, out.height);
+    exportSize = { w: out.width, h: out.height };
     return new Promise((res) => out.toBlob((b) => res(b), 'image/png'));
   }
 
+  /* ---- 导出 SVG：矢量，能放大不糊；橡皮擦的痕迹无从表达，跳过 ---- */
+  function svgEsc(t) {
+    return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function buildSvg() {
+    const b = exportBox();
+    exportSize = { w: b.w, h: b.h };
+    const font = '"PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+    const out = [];
+    out.push('<svg xmlns="http://www.w3.org/2000/svg" width="' + b.w + '" height="' + b.h + '" viewBox="' + b.x + ' ' + b.y + ' ' + b.w + ' ' + b.h + '">');
+    if (whiteEl.checked) out.push('<rect x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" fill="#ffffff"/>');
+    if (bgImage && bgBox && bgDataUrl) {
+      out.push('<image x="' + bgBox.x + '" y="' + bgBox.y + '" width="' + bgBox.w + '" height="' + bgBox.h + '" href="' + bgDataUrl + '" preserveAspectRatio="none"/>');
+    }
+    strokes.forEach((s) => {
+      const pts = s.pts || [];
+      if (!pts.length || s.tool === 'eraser') return;
+      const dashAttr = s.dash === 'dashed'
+        ? ' stroke-dasharray="' + (s.size * 3) + ' ' + (s.size * 2.4) + '"'
+        : (s.dash === 'dotted' ? ' stroke-dasharray="0.01 ' + (s.size * 2.2) + '"' : '');
+      const opacity = s.tool === 'highlight' ? ' stroke-opacity="' + HL_ALPHA + '"' : '';
+      const stroke = 'stroke="' + s.color + '" stroke-width="' + s.size + '" fill="none" stroke-linecap="round" stroke-linejoin="round"' + dashAttr + opacity;
+      if (s.type === 'text') {
+        out.push('<text x="' + pts[0].x + '" y="' + (pts[0].y + s.size * 0.82) + '" font-family=\'' + font + '\' font-size="' + s.size + '" fill="' + s.color + '">' + svgEsc(s.text || '') + '</text>');
+        return;
+      }
+      if (s.type === 'line' || s.type === 'arrow') {
+        if (pts.length < 2) return;
+        const p0 = pts[0];
+        const p1 = pts[pts.length - 1];
+        out.push('<line x1="' + p0.x + '" y1="' + p0.y + '" x2="' + p1.x + '" y2="' + p1.y + '" ' + stroke + '/>');
+        if (s.type === 'arrow') {
+          const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+          const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+          const head = Math.max(8, Math.min(26, len * 0.28));
+          const a1 = ang - Math.PI / 7;
+          const a2 = ang + Math.PI / 7;
+          out.push('<line x1="' + p1.x + '" y1="' + p1.y + '" x2="' + (p1.x - head * Math.cos(a1)) + '" y2="' + (p1.y - head * Math.sin(a1)) + '" ' + stroke + '/>');
+          out.push('<line x1="' + p1.x + '" y1="' + p1.y + '" x2="' + (p1.x - head * Math.cos(a2)) + '" y2="' + (p1.y - head * Math.sin(a2)) + '" ' + stroke + '/>');
+        }
+        return;
+      }
+      if (pts.length < 2) return;
+      const p0 = pts[0];
+      const p1 = pts[pts.length - 1];
+      if (s.type === 'rect') {
+        const x = Math.min(p0.x, p1.x);
+        const y = Math.min(p0.y, p1.y);
+        const w = Math.abs(p1.x - p0.x);
+        const h = Math.abs(p1.y - p0.y);
+        out.push('<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" ' + stroke + (s.fill ? ' fill="' + s.color + '" fill-opacity="0.18"' : '') + '/>');
+        return;
+      }
+      if (s.type === 'ellipse') {
+        const cx = (p0.x + p1.x) / 2;
+        const cy = (p0.y + p1.y) / 2;
+        const rx = Math.max(0.5, Math.abs(p1.x - p0.x) / 2);
+        const ry = Math.max(0.5, Math.abs(p1.y - p0.y) / 2);
+        out.push('<ellipse cx="' + cx + '" cy="' + cy + '" rx="' + rx + '" ry="' + ry + '" ' + stroke + (s.fill ? ' fill="' + s.color + '" fill-opacity="0.18"' : '') + '/>');
+        return;
+      }
+      const d = pts.map((p, i) => (i ? 'L' : 'M') + p.x.toFixed(1) + ' ' + p.y.toFixed(1)).join(' ');
+      out.push('<path d="' + d + '" ' + stroke + '/>');
+    });
+    out.push('</svg>');
+    return out.join('\n');
+  }
+
+  document.getElementById('sketch-svg').addEventListener('click', () => {
+    if (!strokes.length && !bgImage) { toast('画布还是空的，先贴张图或画点什么'); return; }
+    const svg = buildSvg();
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = '涂鸦 ' + stamp() + '.svg';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast('已导出 SVG（' + exportSize.w + '×' + exportSize.h + '，矢量）');
+  });
+
   document.getElementById('sketch-insert').addEventListener('click', async () => {
-    if (!strokes.length) { toast('画布还是空的，先画点什么'); return; }
+    if (!strokes.length && !bgImage) { toast('画布还是空的，先贴张图或画点什么'); return; }
     if (!state.currentId) { toast('先打开一篇笔记，再插入', true); return; }
     const btn = document.getElementById('sketch-insert');
     btn.disabled = true;
@@ -1643,7 +2367,10 @@ init();
       const value = el.editor.value;
       const start = el.editor.selectionStart;
       const prefix = start > 0 && value[start - 1] !== '\n' ? '\n\n' : '';
-      const markdown = `![涂鸦 ${stamp()}](${data.path})`;
+      /* 宽度：PNG 是 2 倍图，按 1:1 逻辑尺寸落到正文里（顶多占满正文列宽 812px），
+         再按「原宽 / 75% / 50%」打折，写成 markdown 的 =N 尺寸后缀 */
+      const wpx = insertWidthPx(exportSize.w);
+      const markdown = `![涂鸦 ${stamp()}](${data.path} =${wpx})`;
       applyText(value.slice(0, start) + prefix + markdown + '\n' + value.slice(start),
         start + prefix.length + markdown.length + 1, { force: true });
       el.editor.focus();
@@ -1657,7 +2384,7 @@ init();
   });
 
   document.getElementById('sketch-export').addEventListener('click', async () => {
-    if (!strokes.length) { toast('画布还是空的，先画点什么'); return; }
+    if (!strokes.length && !bgImage) { toast('画布还是空的，先贴张图或画点什么'); return; }
     const blob = await exportBlob();
     if (!blob) { toast('导出失败：浏览器没给出图片数据', true); return; }
     const name = '涂鸦-' + stamp() + '.png';
@@ -1671,7 +2398,7 @@ init();
         const writable = await handle.createWritable();
         await writable.write(blob);
         await writable.close();
-        toast('已保存（' + Math.round(cssW * 2) + '×' + Math.round(cssH * 2) + '）');
+        toast('已保存（' + exportSize.w + '×' + exportSize.h + '）');
         return;
       } catch (err) {
         if (err && err.name === 'AbortError') return;   // 用户点了取消
@@ -1686,11 +2413,11 @@ init();
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
-    toast('已导出 PNG（' + Math.round(cssW * 2) + '×' + Math.round(cssH * 2) + '）');
+    toast('已导出 PNG（' + exportSize.w + '×' + exportSize.h + '）');
   });
 
   document.getElementById('sketch-copy').addEventListener('click', async () => {
-    if (!strokes.length) { toast('画布还是空的，先画点什么'); return; }
+    if (!strokes.length && !bgImage) { toast('画布还是空的，先贴张图或画点什么'); return; }
     try {
       if (!navigator.clipboard || !window.ClipboardItem) throw new Error('unsupported');
       const blob = await exportBlob();
@@ -1701,8 +2428,217 @@ init();
     }
   });
 
+  /* ---------- 吸附 / 整笔擦 / 插入宽度 / 工具栏记忆 ---------- */
+
+  /** 整笔擦按钮只在橡皮工具时露出来 */
+  function syncEraseAllUI() {
+    const btn = document.getElementById('sketch-erase-all');
+    if (!btn) return;
+    btn.classList.toggle('is-dim', tool !== 'eraser');
+    btn.classList.toggle('on', eraseWhole);
+  }
+
+  const TOOL_KEY = 'notebook.sketchTool';
+
+  /** 把这次用的工具 / 颜色 / 笔粗 / 填充 / 吸附 / 白底 记下来，下次打开照旧 */
+  function saveToolState() {
+    try {
+      localStorage.setItem(TOOL_KEY, JSON.stringify({
+        tool, color, size: Number(sizeEl.value) || 3, fill: fillShapes,
+        text: textSize, snap: snapOn, eraseWhole, insertScale, white: whiteEl.checked, dash: lineStyle,
+      }));
+    } catch { /* 隐私模式忽略 */ }
+  }
+
+  function restoreToolState() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(TOOL_KEY) || 'null'); } catch { saved = null; }
+    if (!saved || typeof saved !== 'object') { syncEraseAllUI(); return; }
+
+    if (typeof saved.color === 'string' && /^#[0-9a-f]{6}$/i.test(saved.color)) color = saved.color;
+    if (Number.isFinite(saved.size)) sizeEl.value = String(Math.min(36, Math.max(1, Math.round(saved.size))));
+    if (typeof saved.fill === 'boolean') fillShapes = saved.fill;
+    if (Number.isFinite(saved.text) && TEXT_SIZES.includes(saved.text)) textSize = saved.text;
+    if (typeof saved.snap === 'boolean') snapOn = saved.snap;
+    if (typeof saved.eraseWhole === 'boolean') eraseWhole = saved.eraseWhole;
+    if ([1, 0.75, 0.5].includes(Number(saved.insertScale))) insertScale = Number(saved.insertScale);
+    if (['solid', 'dashed', 'dotted'].includes(saved.dash)) lineStyle = saved.dash;
+    if (typeof saved.white === 'boolean') whiteEl.checked = saved.white;
+
+    // 工具按钮：允许恢复成任何工具，但「橡皮 / 文字」以外都算画画工具
+    if (typeof saved.tool === 'string' && document.querySelector('.sketch-btn[data-tool="' + saved.tool + '"]')) {
+      tool = saved.tool;
+    }
+    document.querySelectorAll('.sketch-btn[data-tool]').forEach((x) => x.classList.toggle('on', x.dataset.tool === tool));
+
+    // 颜色：先用预设色板对号，对不上就落到自定义那格
+    const ci = document.getElementById('sketch-color');
+    const cw = document.getElementById('sketch-color-wrap');
+    if (ci && cw) {
+      ci.value = color;
+      let matched = false;
+      document.querySelectorAll('.swatch').forEach((x) => {
+        const isMine = x.dataset.color && x.dataset.color.toLowerCase() === color.toLowerCase();
+        if (isMine) matched = true;
+        x.classList.toggle('on', isMine);
+      });
+      cw.style.background = matched ? '' : color;
+      cw.classList.toggle('on', !matched);
+    }
+
+    canvas.style.cursor = tool === 'select' ? 'default' : 'crosshair';
+    const snapBtn = document.getElementById('sketch-snap');
+    if (snapBtn) snapBtn.classList.toggle('on', snapOn);
+    syncEraseAllUI();
+    syncTextSizeUI();
+    syncFillUI();
+    syncDashUI();
+  }
+
+  const snapBtn = document.getElementById('sketch-snap');
+  if (snapBtn) {
+    snapBtn.addEventListener('click', () => {
+      snapOn = !snapOn;
+      snapBtn.classList.toggle('on', snapOn);
+      saveToolState();
+      toast(snapOn ? '吸附已开：画形状会落到 24px 网格上' : '吸附已关：按鼠标实际位置画');
+    });
+  }
+
+  const eraseAllBtn = document.getElementById('sketch-erase-all');
+  if (eraseAllBtn) {
+    eraseAllBtn.addEventListener('click', () => {
+      eraseWhole = !eraseWhole;
+      syncEraseAllUI();
+      saveToolState();
+      toast(eraseWhole ? '整笔擦：点一下删掉整条笔迹' : '像素擦：按住涂掉（现在的样子）');
+    });
+  }
+
+  /** 插入笔记时图片宽度：按 1:1 逻辑尺寸（PNG 是 2 倍图）算，压到正文列宽 812px 以内再乘比例 */
+  function insertWidthPx(w2x) {
+    const cssW = Math.round((Number(w2x) || 0) / 2);
+    return Math.max(40, Math.round(Math.min(812, cssW || 812) * insertScale));
+  }
+
+  dashBtn = document.getElementById('sketch-dash');
+  const DASH_MODES = ['solid', 'dashed', 'dotted'];
+  const DASH_LABEL = { solid: '实线', dashed: '虚线', dotted: '点线' };
+  const DASHABLE = new Set(['line', 'arrow', 'rect', 'ellipse']);
+  function syncDashUI() {
+    if (!dashBtn) return;
+    const list = selStrokes().filter((s) => DASHABLE.has(s.type));
+    dashBtn.classList.toggle('is-dim', !(DASHABLE.has(tool) || list.length));
+    const cur = list.length ? (list.every((s) => (s.dash || 'solid') === (list[0].dash || 'solid')) ? (list[0].dash || 'solid') : '') : lineStyle;
+    dashBtn.textContent = DASH_LABEL[cur] || '线型';
+    dashBtn.classList.toggle('on', cur !== 'solid' && cur !== '');
+  }
+  if (dashBtn) {
+    dashBtn.addEventListener('click', () => {
+      const list = selStrokes().filter((s) => DASHABLE.has(s.type));
+      if (list.length) {
+        const cur = list.every((s) => (s.dash || 'solid') === (list[0].dash || 'solid')) ? (list[0].dash || 'solid') : 'solid';
+        const next = DASH_MODES[(DASH_MODES.indexOf(cur) + 1) % DASH_MODES.length];
+        snapshot();
+        list.forEach((s) => { s.dash = next; });
+        lineStyle = next;
+        redraw();
+        toast('选中形状改成' + DASH_LABEL[next]);
+      } else {
+        lineStyle = DASH_MODES[(DASH_MODES.indexOf(lineStyle) + 1) % DASH_MODES.length];
+        redraw();
+        toast('新画的形状用' + DASH_LABEL[lineStyle]);
+      }
+      syncDashUI();
+      saveToolState();
+    });
+  }
+
+  /* ---- 底图：粘贴系统截图或挑一张图当底图，直接在图上批注 ---- */
+  const picBtn = document.getElementById('sketch-pic');
+  const picFile = document.getElementById('sketch-pic-file');
+  function syncPicBtn() {
+    if (!picBtn) return;
+    picBtn.textContent = bgImage ? '去底图' : '贴图';
+    picBtn.classList.toggle('on', !!bgImage);
+    picBtn.title = bgImage
+      ? '去掉底图（笔迹保留，Ctrl+Z 不管它）'
+      : '底图：按 Ctrl+V 直接贴系统截图，或点这里挑一张图片，然后在图上做批注';
+  }
+  function setBgImage(src, silent) {
+    const apply = (url) => {
+      const img = new Image();
+      img.onload = () => {
+        bgImage = img;
+        bgDataUrl = url;
+        fitBgBox();
+        syncPicBtn();
+        redraw();
+        if (!silent) toast('底图已铺上：' + img.naturalWidth + '×' + img.naturalHeight + '，直接在图上批注');
+      };
+      img.onerror = () => toast('这张图读不出来，换一张试试', true);
+      img.src = url;
+    };
+    if (typeof src === 'string') { apply(src); return; }
+    const fr = new FileReader();
+    fr.onload = () => apply(String(fr.result));
+    fr.onerror = () => toast('读图失败，换一张试试', true);
+    fr.readAsDataURL(src);
+  }
+  function clearBgImage(silent) {
+    bgImage = null;
+    bgDataUrl = '';
+    bgBox = null;
+    syncPicBtn();
+    redraw();
+    if (!silent) toast('底图已去掉，笔迹留着');
+  }
+  if (picBtn) {
+    picBtn.addEventListener('click', () => {
+      if (bgImage) { clearBgImage(false); return; }
+      if (picFile) picFile.click();
+    });
+  }
+  if (picFile) {
+    picFile.addEventListener('change', () => {
+      const f = picFile.files && picFile.files[0];
+      picFile.value = '';
+      if (!f) return;
+      setBgImage(f);
+    });
+  }
+
+  const insertSel = document.getElementById('sketch-insert-w');
+  if (insertSel) {
+    insertSel.value = String(insertScale);
+    insertSel.addEventListener('change', () => {
+      insertScale = Number(insertSel.value) || 1;
+      saveToolState();
+    });
+  }
+
+  sizeEl.addEventListener('input', saveToolState);
+  whiteEl.addEventListener('change', saveToolState);
+
+  restoreToolState();
+
   function openSketch() {
     box.hidden = false;
+    const prev = { ...logical };
+    if (aspect === 'fit') {
+      // 适应窗口：每次打开都按当时的可用区重定逻辑尺寸（铺满），比例锁在这一版
+      const b = stageBox();
+      fitRatio = b.h > 0 ? b.w / b.h : 0;
+      logical = { w: Math.max(40, b.w), h: Math.max(40, b.h) };
+      viewScale = 1;
+      fitBgBox();
+    } else {
+      applyLogical();
+    }
+    // 上次没导出的笔迹还留在内存里：等比缩进新画布，别让内容跑偏
+    if (strokes.length && prev.w && prev.h) {
+      fitStrokesToLogical();
+    }
     syncSize();
     requestAnimationFrame(syncSize);
   }
@@ -1712,6 +2648,44 @@ init();
     box.hidden = true;
   }
   openBtn.addEventListener('click', openSketch);
+  /* 只给测试/调试用：数笔迹条数、拿导出 blob（不在界面上暴露） */
+  window.nbSketch = {
+    count: () => strokes.length,
+    exportBlob,
+    svg: () => buildSvg(),
+    extent: () => contentExtent(),
+    point: (i) => { const s = strokes[i]; return s && s.pts[0] ? { x: Math.round(s.pts[0].x), y: Math.round(s.pts[0].y) } : null; },
+    textAt: (i) => { const s = strokes[i]; return s && s.type === 'text' ? { text: s.text, size: s.size, x: Math.round(s.pts[0].x), y: Math.round(s.pts[0].y) } : null; },
+    sel: () => selected.slice(),
+    size: () => ({ w: logical.w, h: logical.h }),
+    strokeBox: (i) => { const s = strokes[i]; if (!s) return null; const b = strokeBounds(s); return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h) }; },
+    shapeAt: (i) => { const s = strokes[i]; return s ? { type: s.type, tool: s.tool, fill: !!s.fill, dash: s.dash || 'solid', x: Math.round(s.pts[0].x), y: Math.round(s.pts[0].y), size: s.size } : null; },
+    toolState: () => ({ tool, color, size: Number(sizeEl.value), fill: fillShapes, snap: snapOn, eraseWhole, insertScale, white: whiteEl.checked, dash: lineStyle }),
+    insertWidth: (w2x) => insertWidthPx(w2x),
+    bg: () => (bgImage && bgBox ? { has: true, x: Math.round(bgBox.x), y: Math.round(bgBox.y), w: Math.round(bgBox.w), h: Math.round(bgBox.h), nat: [bgImage.naturalWidth, bgImage.naturalHeight] } : { has: false }),
+    setBg: (url) => setBgImage(url),
+    canvasInfo: () => ({ w: logical.w, h: logical.h, scale: viewScale, dpr, px: [canvas.width, canvas.height] }),
+  };
+  /* 画板里的粘贴：剪贴板里有截图就先当底图（A8），否则粘贴画板内复制过的笔迹 */
+  window.addEventListener('paste', (ev) => {
+    if (box.hidden || textInput) return;
+    const dt = ev.clipboardData;
+    if (!dt) return;
+    const item = [...(dt.items || [])].find((x) => x.kind === 'file' && /^image\//.test(x.type));
+    if (item) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (bgImage) toast('底图换成了新贴的这张（笔迹保留）');
+      setBgImage(item.getAsFile());
+      return;
+    }
+    if (sketchClip.length) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      pasteClip();
+    }
+  }, true);
+
   document.getElementById('sketch-close').addEventListener('click', closeSketch);
   window.addEventListener('resize', () => { if (!box.hidden) syncSize(); });
 
@@ -1735,13 +2709,38 @@ init();
       return;
     }
     if (textInput) return;       // 输入框里按键归输入框
-    if (selected != null && (key === 'delete' || key === 'backspace')) {
+    if (ctrl && key === 'a') {   // 全选
+      ev.preventDefault();
+      ev.stopPropagation();
+      selected = strokes.map((_, i) => i);
+      if (selected.length) {
+        if (tool !== 'select') {
+          tool = 'select';
+          document.querySelectorAll('.sketch-btn[data-tool]').forEach((x) => x.classList.toggle('on', x.dataset.tool === 'select'));
+        }
+        toast('已全选 ' + selected.length + ' 条');
+      }
+      redraw();
+      return;
+    }
+    if (ctrl && key === 'c' && selected.length) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      copySelected();
+      return;
+    }
+    if (ctrl && key === 'v') {
+      // 粘贴由下面的 paste 事件统一处理：优先贴系统剪贴板里的截图当底图，
+      // 剪贴板里没有图才粘贴画板内复制过的笔迹（这里不能拦，拦了就没有 paste 事件）
+      return;
+    }
+    if (selected.length && (key === 'delete' || key === 'backspace')) {
       ev.preventDefault();
       ev.stopPropagation();
       deleteSelected();
       return;
     }
-    if (selected != null && (key === 'arrowleft' || key === 'arrowright' || key === 'arrowup' || key === 'arrowdown')) {
+    if (selected.length && (key === 'arrowleft' || key === 'arrowright' || key === 'arrowup' || key === 'arrowdown')) {
       ev.preventDefault();
       ev.stopPropagation();
       const step = ev.shiftKey ? 10 : 1;

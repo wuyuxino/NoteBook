@@ -51,7 +51,19 @@
       </div>
     </div>
     <div class="search-wrap">
-      <input id="search" type="text" placeholder="搜索…（Enter 全文）" title="支持 tag:工作 / path:分类 / title:关键词 / before: / after: / has:image / todo:open / link: / orphan: / &quot;短语&quot; / -排除" autocomplete="off" spellcheck="false">
+      <input id="search" type="text" placeholder="搜索…（Enter 全文）" title="点右侧 ？ 看搜索语法" autocomplete="off" spellcheck="false">
+      <button id="search-help" class="search-help" type="button" title="搜索语法" aria-label="搜索语法" aria-haspopup="true" aria-expanded="false">?</button>
+      <div id="search-help-menu" class="menu search-help-menu" hidden>
+        <div class="menu-group">搜索语法（可与关键词混用）</div>
+        <button type="button" data-help="tag">tag:工作<span>按标签筛</span></button>
+        <button type="button" data-help="path">path:分类<span>按分类路径</span></button>
+        <button type="button" data-help="title">title:词<span>只搜标题</span></button>
+        <button type="button" data-help="date">before:2026-12 / after:2026-01<span>按修改日期</span></button>
+        <button type="button" data-help="has">has:image / todo:open / link:<span>按内容特征</span></button>
+        <button type="button" data-help="orphan">orphan:<span>没有被双链引用</span></button>
+        <button type="button" data-help="quote">&quot;短语&quot; / -排除<span>精确匹配 / 排除</span></button>
+        <div class="menu-group">Enter 走全文检索，边输边筛列表</div>
+      </div>
       <div id="search-panel" class="search-panel" hidden></div>
     </div>
     <div id="tag-panel" class="tag-panel" hidden>
@@ -203,6 +215,11 @@
         </div>
         <div class="fp-hint">Ctrl <b>+</b> <b>−</b> 缩放整个窗口</div>
       </div>
+      <div id="theme-menu" class="menu theme-menu" hidden>
+        <button type="button" data-theme-pick="dark"><span class="tm-name">深色</span><span class="tm-tick">✓</span></button>
+        <button type="button" data-theme-pick="light"><span class="tm-name">浅色</span><span class="tm-tick">✓</span></button>
+        <button type="button" data-theme-pick="paper"><span class="tm-name">暖纸</span><span class="tm-tick">✓</span></button>
+      </div>
     </div>
   </aside>
 
@@ -352,7 +369,9 @@
 
       <footer class="statusbar">
         <span id="status-text" class="status-text">就绪</span>
+        <span id="cursor-pos" class="cursor-pos" hidden></span>
         <span class="status-right">
+          <span id="save-dot" class="save-dot" title="已保存" aria-hidden="true"></span>
           <span id="today-goal" class="today-goal" hidden title="今日累计新增字数 / 目标（双击改目标）">
             <span class="tg-track"><i id="today-goal-bar"></i></span>
             <span id="today-goal-text" class="tg-text"></span>
@@ -509,6 +528,9 @@
       <button type="button" class="sketch-btn" data-tool="eraser" title="橡皮">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15l7-7 6 6-7 7H6l-2-2zM11 8l5-5 6 6-3 3"/></svg>
       </button>
+      <button type="button" class="sketch-btn" data-tool="highlight" title="高亮笔：半透明粗笔，用来圈重点（盖在图上也不会把底下的内容盖死）">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6.5-6.5 3 3L9 18H6v-3zM13.5 7l2-2 3.5 3.5-2 2"/></svg>
+      </button>
       <span class="sketch-sep"></span>
       <button type="button" class="sketch-btn" data-tool="line" title="直线（按住 Shift 吸附 45°）">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 20L20 4"/></svg>
@@ -522,9 +544,15 @@
       <button type="button" class="sketch-btn" data-tool="ellipse" title="圆 / 椭圆（按住 Shift 变正圆）">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="12" cy="12" rx="8" ry="6.5"/></svg>
       </button>
-      <button type="button" class="sketch-btn" data-tool="text" title="文字：点一下画布输入，回车落字">
+      <button type="button" class="sketch-btn" data-tool="text" title="文字：点一下画布输入，回车落字（双击已有的字可以改）">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 6h14M12 6v13M9 19h6"/></svg>
       </button>
+      <span class="sketch-textsize" id="sketch-textsize" role="group" aria-label="文字字号" hidden>
+        <button type="button" class="sketch-btn sketch-text tsize-btn" data-tsize="14" title="小号 14px">小</button>
+        <button type="button" class="sketch-btn sketch-text tsize-btn on" data-tsize="20" title="中号 20px">中</button>
+        <button type="button" class="sketch-btn sketch-text tsize-btn" data-tsize="28" title="大号 28px">大</button>
+        <button type="button" class="sketch-btn sketch-text tsize-btn" data-tsize="38" title="特大 38px">特大</button>
+      </span>
       <input id="sketch-size" class="sketch-size" type="range" min="1" max="36" step="1" value="3" title="笔迹粗细">
       <div class="sketch-swatches">
         <button type="button" class="swatch on" data-color="#1f2937" style="--c:#1f2937" title="墨黑"></button>
@@ -532,6 +560,12 @@
         <button type="button" class="swatch" data-color="#2f8ef4" style="--c:#2f8ef4" title="蓝"></button>
         <button type="button" class="swatch" data-color="#12a150" style="--c:#12a150" title="绿"></button>
         <button type="button" class="swatch" data-color="#f5a623" style="--c:#f5a623" title="橙"></button>
+        <button type="button" class="swatch" data-color="#7c5cff" style="--c:#7c5cff" title="紫"></button>
+        <button type="button" class="swatch" data-color="#0ea5e9" style="--c:#0ea5e9" title="青"></button>
+        <button type="button" class="swatch" data-color="#64748b" style="--c:#64748b" title="灰"></button>
+        <label class="swatch swatch-custom" id="sketch-color-wrap" title="自定义颜色（点开取色）">
+          <input type="color" id="sketch-color" value="#1f2937" aria-label="自定义颜色">
+        </label>
       </div>
       <button type="button" id="sketch-undo" class="sketch-btn" title="撤销 (Ctrl+Z)">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5 3 10l5 5M3 10h11a5 5 0 0 1 0 10h-2"/></svg>
@@ -540,17 +574,36 @@
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 5l5 5-5 5M21 10H10a5 5 0 0 0 0 10h2"/></svg>
       </button>
       <button type="button" id="sketch-clear" class="sketch-btn sketch-text" title="清空画布">清空</button>
+      <span class="sketch-sep"></span>
+      <span class="sketch-ratio" role="group" aria-label="画布比例">
+        <button type="button" class="sketch-btn sketch-text ratio-btn on" data-ratio="fit" title="画布比例跟着打开时的窗口走（窗口再变也不裁内容）">适应</button>
+        <button type="button" class="sketch-btn sketch-text ratio-btn" data-ratio="4:3" title="固定 4:3，插进笔记大小一致">4:3</button>
+        <button type="button" class="sketch-btn sketch-text ratio-btn" data-ratio="16:9" title="固定 16:9，适合放视频或幻灯片">16:9</button>
+      </span>
+      <button type="button" id="sketch-bg" class="sketch-btn sketch-text" title="画布背景：点一下在 无 / 点阵 / 网格 之间切换（不会画进导出的图）">背景</button>
+      <button type="button" id="sketch-pic" class="sketch-btn sketch-text" title="底图：按 Ctrl+V 直接贴系统截图，或点这里挑一张图片，然后在图上做批注">贴图</button>
+      <input id="sketch-pic-file" type="file" accept="image/*" hidden>
+      <button type="button" id="sketch-fill" class="sketch-btn sketch-text is-dim" title="形状填充：矩形和圆画成半透明实心（切到矩形 / 圆工具，或选中形状后才可点）">填充</button>
+      <button type="button" id="sketch-snap" class="sketch-btn sketch-text" title="吸附：打开后画线 / 箭头 / 矩形 / 圆会自动对齐 24px 网格（和背景网格同一格）">吸附</button>
+      <button type="button" id="sketch-dash" class="sketch-btn sketch-text is-dim" title="线条样式：实线 / 虚线 / 点线，对直线、箭头、矩形、圆生效（切到这些工具或选中形状后才可点）">实线</button>
+      <button type="button" id="sketch-erase-all" class="sketch-btn sketch-text is-dim" title="整笔擦：点一下把整条笔迹删掉，不用来回涂（只用橡皮时才可点）">整笔擦</button>
     </div>
     <div class="sketch-group">
       <label class="sketch-check"><input id="sketch-white" type="checkbox" checked> 白底</label>
+      <select id="sketch-insert-w" class="sketch-sel" title="插入笔记时的图片宽度（按画布 1:1 尺寸算，最大不超过正文列宽）">
+        <option value="1">原宽</option>
+        <option value="0.75">75%</option>
+        <option value="0.5">50%</option>
+      </select>
       <button type="button" id="sketch-insert" class="sketch-btn sketch-text" title="存进 notes/assets 并插到当前笔记光标处">插入到笔记</button>
+      <button type="button" id="sketch-svg" class="sketch-btn sketch-text" title="导出 SVG：矢量，放大不糊（橡皮擦掉的痕迹不会出现在里面）">导出 SVG</button>
       <button type="button" id="sketch-export" class="sketch-btn sketch-text primary">导出 PNG</button>
       <button type="button" id="sketch-copy" class="sketch-btn sketch-text">复制</button>
       <button type="button" id="sketch-close" class="sketch-btn sketch-text">关闭</button>
     </div>
   </div>
   <div class="sketch-stage"><canvas id="sketch-canvas"></canvas></div>
-  <div class="sketch-hint">按住鼠标左键随手画 · <kbd>Esc</kbd> 关闭 · 内容不保存，导出图片带走</div>
+  <div class="sketch-hint">按住鼠标左键随手画 · 文字双击可改 · <kbd>Esc</kbd> 关闭 · 内容不保存，导出图片带走</div>
 </div>
 
 <canvas id="snow-canvas" class="snow-canvas" hidden></canvas>

@@ -301,6 +301,31 @@ async function handleDrop(drag, toFolder) {
   }
 }
 
+/** 收藏状态变了：把所有渲染了这篇笔记的地方（左侧列表行 + 抽屉行）一次对齐 */
+function syncStarUI(id) {
+  if (!id) return;
+  const on = isStarred(id);
+  const label = on ? '取消收藏' : '收藏';
+  const glyph = on ? '★' : '☆';
+  document.querySelectorAll('.note-item[data-id]').forEach((row) => {
+    if (row.dataset.id !== id) return;
+    row.classList.toggle('is-starred', on);
+    const s = row.querySelector('.star-btn');
+    if (!s) return;
+    s.classList.toggle('on', on);
+    s.textContent = glyph;
+    s.title = label;
+  });
+  document.querySelectorAll('.drawer-note-row[data-id]').forEach((row) => {
+    if (row.dataset.id !== id) return;
+    const s = row.querySelector('.star-btn');
+    if (!s) return;
+    s.classList.toggle('on', on);
+    s.textContent = glyph;
+    s.title = label;
+  });
+}
+
 function noteRow(note, depth) {
   const row = document.createElement('div');
   row.className = 'note-item tree-note' + (note.id === state.currentId ? ' active' : '');
@@ -340,11 +365,8 @@ function noteRow(note, depth) {
   row.classList.toggle('is-starred', isStarred(note.id));
   star.addEventListener('click', (ev) => {
     ev.stopPropagation();
-    toggleStar(note.id);
-    star.classList.toggle('on');
-    row.classList.toggle('is-starred', isStarred(note.id));
-    star.textContent = isStarred(note.id) ? '★' : '☆';
-    star.title = isStarred(note.id) ? '取消收藏' : '收藏';
+    ev.preventDefault();
+    toggleStar(note.id); // 内部会调用 syncStarUI，列表和抽屉一起刷新
     if (drawerMode === 'stars') renderStars();
   });
 
@@ -1016,6 +1038,9 @@ function cleanNodeForSig(node) {
   });
   c.querySelectorAll('iframe[style]').forEach((f) => f.removeAttribute('style'));
   c.querySelectorAll('[data-processed]').forEach((n) => n.removeAttribute('data-processed'));
+  // 图片加载态是运行时状态（data-img = load/ok/fail），不能进块签名，
+  // 否则每张图刚加载完签名就变，增量渲染会误判成「这块变了」而整块重建、图片重新解码闪一下
+  c.querySelectorAll('[data-img]').forEach((n) => n.removeAttribute('data-img'));
   c.querySelectorAll('[class=""]').forEach((n) => n.removeAttribute('class'));
   if (c.getAttribute && c.getAttribute('class') === '') c.removeAttribute('class');
   return c;

@@ -743,6 +743,7 @@ async function renderOrphans() {
 function drawerNoteRow(note, opts = {}) {
   const row = document.createElement('div');
   row.className = 'drawer-note-row' + (note.id === state.currentId ? ' active' : '');
+  row.dataset.id = note.id;
 
   const main = document.createElement('div');
   main.className = 'dnr-main';
@@ -764,10 +765,8 @@ function drawerNoteRow(note, opts = {}) {
     star.textContent = isStarred(note.id) ? '★' : '☆';
     star.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      toggleStar(note.id);
-      star.classList.toggle('on');
-      star.textContent = isStarred(note.id) ? '★' : '☆';
-      star.title = isStarred(note.id) ? '取消收藏' : '收藏';
+      ev.preventDefault();
+      toggleStar(note.id); // 内部会 syncStarUI，左侧列表同一篇立刻跟着变
       if (drawerMode === 'stars') renderStars();
     });
     row.appendChild(star);

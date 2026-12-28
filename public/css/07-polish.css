@@ -1094,3 +1094,310 @@ html[data-ui]:not([data-ui="base"]) .modal-hint { font-size: calc(12.5px * var(-
 body.compact-list .note-item.is-starred::before { top: 6px; bottom: 6px; opacity: .5; }
 body.compact-list .note-item .star-btn { font-size: 12px; }
 body.compact-list .note-item .star-btn.on { font-size: 10px; }
+
+/* ==========================================================================
+   界面打磨（2026-12-28 第二批）
+   1) 顶栏控件统一 28px 基准  2) 标签行更紧凑、超长标签截断
+   3) 预览图片骨架 + 淡入     4) 列表数字对齐        5) 分类行与笔记行拉开
+   6) 主题三选一菜单          7) 搜索语法浮层        8) 状态栏光标/保存点
+   ========================================================================== */
+
+/* ---------- 1. 顶栏控件：一律 28px 高 ---------- */
+/* 原来插入条 34、分段控件 29、图标按钮 26、导出 28，四种高度并排很容易看出参差 */
+.toolbar { gap: 12px; }
+.insert-group {
+  height: 28px;
+  padding: 2px;
+  gap: 1px;
+  box-sizing: border-box;
+}
+.insert-group .insert-btn {
+  height: 22px;
+  min-width: 24px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+}
+.insert-group .insert-btn.insert-more { font-size: 14px; }
+.insert-sep { height: 14px; margin: 0 1px; }
+.mode-switch {
+  height: 28px;
+  box-sizing: border-box;
+  align-items: center;
+}
+.mode-switch button {
+  height: 22px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+.export-btn { height: 28px; box-sizing: border-box; }
+.toolbar-actions { gap: 8px; }
+.toolbar-actions > .icon-btn,
+.tool-more-wrap > .icon-btn { width: 28px; height: 28px; }
+
+/* ---------- 2. 标签行：超长标签截断，计数淡一点 ---------- */
+/* 原来一条 #淘宝搜索【激光测距模块50米】 能占 207px，看着像碎块 */
+.tag-chip { max-width: 100%; }
+.tag-chip-label {
+  max-width: 9.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tag-chip-count { opacity: .5; font-variant-numeric: tabular-nums; }
+.tag-chip:hover .tag-chip-count,
+.tag-chip.active .tag-chip-count { opacity: .85; }
+
+/* ---------- 3. 预览图片：加载占位骨架 + 加载完淡入 ---------- */
+@keyframes nb-img-shimmer {
+  from { background-position: 180% 0; }
+  to { background-position: -80% 0; }
+}
+html.nb-imgfade .markdown-body img[data-img="load"] {
+  background-image: linear-gradient(100deg,
+    var(--bg-hover) 34%, var(--bg-active) 50%, var(--bg-hover) 66%);
+  background-size: 220% 100%;
+  animation: nb-img-shimmer 1.15s linear infinite;
+}
+@keyframes nb-img-in { from { opacity: .25; } to { opacity: 1; } }
+html.nb-imgfade .markdown-body img[data-img="ok"] { animation: nb-img-in .26s ease-out; }
+html.nb-imgfade .markdown-body img[data-img="fail"] {
+  outline: 1px dashed var(--border);
+  outline-offset: -1px;
+}
+
+/* ---------- 4. 列表：日期/字数等宽数字，右边缘不抖 ---------- */
+.note-item-date,
+.note-item-words { font-variant-numeric: tabular-nums; }
+.note-item-words { text-align: right; }
+
+/* ---------- 5. 分类行与笔记行拉开：分类淡底、笔记透底 ---------- */
+.tree-row {
+  background: var(--bg-active);
+  background: color-mix(in srgb, var(--bg-active) 55%, transparent);
+}
+.tree-row:hover { background: var(--bg-hover); }
+.tree-row.selected { background: var(--accent-soft); }
+
+/* ---------- 6. 主题三选一菜单 ---------- */
+.menu.theme-menu { min-width: 132px; }
+.menu.theme-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.menu.theme-menu .tm-tick { opacity: 0; font-size: 11px; color: var(--accent); }
+.menu.theme-menu button.on .tm-tick { opacity: 1; }
+.menu.theme-menu button.on { color: var(--accent); }
+
+/* ---------- 7. 搜索语法浮层 ---------- */
+.search-wrap { position: relative; }
+.search-help {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s, background .12s, color .12s;
+}
+.search-wrap:hover .search-help,
+.search-wrap:focus-within .search-help,
+.search-help[aria-expanded="true"] { opacity: 1; pointer-events: auto; }
+.search-help:hover { background: var(--bg-active); color: var(--text); }
+.menu.search-help-menu { left: 0; right: auto; min-width: 250px; max-width: calc(100vw - 24px); }
+.menu.search-help-menu button {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+.menu.search-help-menu button > span {
+  font-family: inherit;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+#search { padding-right: 28px; }
+
+/* ---------- 8. 状态栏：光标行列 + 保存状态点 ---------- */
+.cursor-pos {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+  font-size: 11px;
+  padding-left: 2px;
+}
+.save-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  opacity: .55;
+  margin-right: 2px;
+  flex: 0 0 auto;
+  transition: background .18s, opacity .18s;
+}
+.save-dot.dirty { background: var(--accent); opacity: 1; }
+.save-dot.saving { background: var(--warn, #d9a13b); opacity: 1; }
+
+/* 主题按钮展开时给个「按下」态，和「更多工具」一致 */
+.theme-btn.on {
+  background: var(--bg-active);
+  color: var(--text);
+}
+/* 状态栏里的保存点跟文字基线对齐 */
+.statusbar .status-right { align-items: center; }
+
+/* 主题浮层挂在底栏，必须向上长（.menu 默认向下，会跑到页面外面去） */
+.menu.theme-menu {
+  top: auto;
+  bottom: calc(100% + 6px);
+  right: 8px;
+  left: auto;
+}
+
+/* 语法浮层跟搜索框的左边缘对齐（.search-wrap 自身从 0 起，输入框内缩 12px） */
+.menu.search-help-menu { left: 8px; }
+
+/* 光标行列跟着「已打开」走，不要被 space-between 甩到右边数字堆里 */
+.statusbar > .cursor-pos { margin-right: auto; }
+.statusbar > .cursor-pos::before { content: '·'; margin-right: 6px; opacity: .55; }
+.statusbar > .status-text + .cursor-pos { margin-left: 6px; }
+
+/* 修：语法 `？` 原来贴在 .search-wrap 的 padding 边上，会骑在输入框右边框上、
+   还往外顶出去 6px（截图里像个漂在外面的小圆点）。改成对齐输入框内侧：
+   .search-wrap 左右各 12px padding、输入框高 32px（上边 6px）→ right 18px / top 22px */
+.search-help {
+  right: 18px;
+  top: 22px;
+}
+.search-help:hover,
+.search-help[aria-expanded="true"] { background: var(--bg-active); }
+
+/* ? 稍微提一点对比度：11px 的 --text-faint 在浅色主题下几乎看不见，容易被当成脏点 */
+.search-help { color: var(--text-dim); font-size: 12px; font-weight: 500; }
+
+/* 修：悬浮时那个圆形底里的问号不在正中——原来 glyph 是全角「？」(自带左右边距)、
+   button 又是默认居中方式（行内盒），改成半角 ? + flex 居中，字形左右各让 0.5px */
+.search-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  line-height: 1;
+  font-size: 12px;
+  letter-spacing: 0;
+}
+
+/* 字形再提一档：12px 的 ? 在 20px 圆底里墨迹只有 4x9，视觉偏小，改 13px 并补 0.5px 光学右移 */
+.search-help { font-size: 13px; }
+
+/* ==========================================================================
+   修：收藏星标「点了收不起来」的两个根因（2026-12-28）
+   1) .star-btn.on 写了 pointer-events:none，hover 只把 opacity 打开、没把指针恢复，
+      于是收藏后那颗 ★ 是"看得见点不着"，点击穿透到标题 → 只是打开了笔记。
+   2) 星绝对定位 right:3px，标题只留 18px 内缩，星盒 365–380 与标题 73–373 重叠 8px，
+      就算能点也容易被标题抢走命中。
+   ========================================================================== */
+.note-item .star-btn { right: 2px; top: 5px; z-index: 3; }
+.note-item .note-item-title { padding-right: 26px; }
+
+/* 收藏态：只在 hover / 选中 / 键盘聚焦时露脸，且必须能点 */
+.note-item .star-btn.on { pointer-events: none; }
+.note-item:hover .star-btn.on,
+.note-item.active .star-btn.on,
+.note-item .star-btn.on:focus-visible { opacity: 1; pointer-events: auto; }
+
+/* ===== 涂鸦板小改（2026-12-28）：自定义取色 / 撤销重做置灰 ===== */
+.swatch-custom {
+  position: relative;
+  overflow: hidden;
+  display: inline-block;
+}
+.swatch-custom input[type="color"] {
+  position: absolute;
+  inset: -4px;
+  width: calc(100% + 8px);
+  height: calc(100% + 8px);
+  padding: 0;
+  border: none;
+  opacity: 0;
+  cursor: pointer;
+}
+.swatch-custom:focus-within { box-shadow: 0 0 0 2px var(--accent); }
+
+.sketch-btn:disabled,
+.sketch-btn[disabled] {
+  opacity: .38;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* 自定义取色那格：没取色前是彩虹环，一眼知道是「自己调」，取完色再染成当前色 */
+.swatch.swatch-custom {
+  background: conic-gradient(from 0deg, #e5484d, #f5a623, #12a150, #0ea5e9, #7c5cff, #e5484d);
+}
+
+/* ===== 涂鸦板：固定画布比例（适应 / 4:3 / 16:9） ===== */
+.sketch-stage { align-items: center; justify-content: center; }
+.sketch-stage canvas { flex: 0 0 auto; width: auto; height: auto; }
+.sketch-ratio { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--r-sm); background: var(--bg-hover); }
+.sketch-ratio .ratio-btn { height: 22px; padding: 0 8px; font-size: 11px; border: none; background: transparent; }
+.sketch-ratio .ratio-btn.on { background: var(--bg); color: var(--accent); box-shadow: 0 0 0 1px var(--border); }
+
+/* ===== 涂鸦板：文字字号（只在文字工具 / 选中文字时出现） ===== */
+.sketch-textsize { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--r-sm); background: var(--bg-hover); }
+.sketch-textsize[hidden] { display: none; }
+.sketch-textsize .tsize-btn { height: 22px; padding: 0 7px; font-size: 11px; border: none; background: transparent; }
+.sketch-textsize .tsize-btn.on { background: var(--bg); color: var(--accent); box-shadow: 0 0 0 1px var(--border); }
+
+/* ===== 涂鸦板：背景点阵 / 网格（画在 canvas 背景上，不参与导出） ===== */
+.sketch-stage canvas.bg-dots {
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--text) 22%, transparent) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+.sketch-stage canvas.bg-grid {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--text) 12%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--text) 12%, transparent) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.sketch-btn.sketch-text.on { background: var(--bg-hover); color: var(--accent); box-shadow: 0 0 0 1px var(--border); }
+
+/* ===== 涂鸦板：吸附开关、整笔擦、插入宽度下拉 ===== */
+.sketch-sel {
+  height: 24px;
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.sketch-sel:hover { background: var(--bg-hover); }
+.sketch-hint kbd { font-size: 11px; }
+
+/* 上下文按钮（填充 / 线型 / 整笔擦）：不能点的时候只变淡、不收起来，
+   否则工具栏宽度一变就换行、画布跟着上下跳，画到一半手会乱 */
+.sketch-btn.is-dim {
+  opacity: .38;
+  pointer-events: none;
+}
