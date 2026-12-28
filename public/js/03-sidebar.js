@@ -335,10 +335,14 @@ function noteRow(note, depth) {
   star.className = 'star-btn' + (isStarred(note.id) ? ' on' : '');
   star.title = isStarred(note.id) ? '取消收藏' : '收藏';
   star.textContent = isStarred(note.id) ? '★' : '☆';
+  // 收藏态另给行一个类：列表里用左侧一小条琥珀色细线表示「这篇收藏了」，
+  // 比一整列空心星星安静得多（星本身只在 hover / 选中时露出来）
+  row.classList.toggle('is-starred', isStarred(note.id));
   star.addEventListener('click', (ev) => {
     ev.stopPropagation();
     toggleStar(note.id);
     star.classList.toggle('on');
+    row.classList.toggle('is-starred', isStarred(note.id));
     star.textContent = isStarred(note.id) ? '★' : '☆';
     star.title = isStarred(note.id) ? '取消收藏' : '收藏';
     if (drawerMode === 'stars') renderStars();

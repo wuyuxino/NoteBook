@@ -18,6 +18,8 @@ const LS = {
   stars: 'notebook.stars',
   lastBackup: 'notebook.lastBackup',
   recentEmoji: 'notebook.recentEmoji',
+  bodyFont: 'notebook.bodyFont',
+  uiScale: 'notebook.uiScale',
 };
 
 /* 一次性迁移：旧版本 localStorage 键 localnote.* → notebook.*，保留主题 / 布局 / 上次打开笔记等偏好 */

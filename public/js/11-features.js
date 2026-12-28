@@ -936,6 +936,12 @@ const PALETTE_COMMANDS = [
   { name: '快捷键面板', hint: 'Ctrl+/', run: () => openShortcuts() },
   { name: '切换主题（深 / 浅 / 暖纸）', hint: '主题', run: () => applyTheme(nextTheme()) },
   { name: '飘雪背景（开 / 关）', hint: '主题', run: () => setSnow(!snowState.on) },
+  { name: '正文字号调大', hint: '字号 · 看不清楚时用', run: () => nbFont.bigger() },
+  { name: '正文字号调小', hint: '字号', run: () => nbFont.smaller() },
+  { name: '正文字号恢复标准', hint: '字号 · 14.5px', run: () => nbFont.setBody(14.5) },
+  { name: '界面字号：标准', hint: '字号 · 侧栏 / 菜单', run: () => nbFont.setUi('base') },
+  { name: '界面字号：大', hint: '字号 · 侧栏 / 菜单', run: () => nbFont.setUi('lg') },
+  { name: '界面字号：特大', hint: '字号 · 侧栏 / 菜单', run: () => nbFont.setUi('xl') },
 ];
 
 let paletteIndex = 0;

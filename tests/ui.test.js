@@ -967,6 +967,89 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
       assert.equal(r.plain, false, '普通数字不能被误渲成上下标');
     });
 
+    await t.test('字号：正文档位改 CSS 变量 + 界面档位挂 data-ui（可持久化）', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const root = document.documentElement;
+        const bodyBefore = getComputedStyle(root).getPropertyValue('--body-font-size').trim();
+        const edBefore = parseFloat(getComputedStyle(el.editor).fontSize);
+        const prevBody = localStorage.getItem('notebook.bodyFont');
+        const prevUi = localStorage.getItem('notebook.uiScale');
+
+        nbFont.setBody(20);
+        await wait(80);
+        const bodyAfter = getComputedStyle(root).getPropertyValue('--body-font-size').trim();
+        const edAfter = parseFloat(getComputedStyle(el.editor).fontSize);
+        const pvAfter = parseFloat(getComputedStyle(document.querySelector('.markdown-body')).fontSize);
+        const h1After = parseFloat(getComputedStyle(document.querySelector('.markdown-body h1') || document.body).fontSize);
+
+        nbFont.setUi('lg');
+        await wait(60);
+        const uiAttr = root.getAttribute('data-ui');
+        const titleAfter = parseFloat(getComputedStyle(document.querySelector('.note-item-title') || document.body).fontSize);
+        const storedUi = localStorage.getItem('notebook.uiScale');
+
+        // 调大后再调小要能回得去，不能只升不降
+        nbFont.bigger();
+        const atMax = nbFont.body();
+        nbFont.smaller();
+        const back = nbFont.body();
+
+        // 还原现场
+        if (prevBody === null) localStorage.removeItem('notebook.bodyFont');
+        else localStorage.setItem('notebook.bodyFont', prevBody);
+        if (prevUi === null) localStorage.removeItem('notebook.uiScale');
+        else localStorage.setItem('notebook.uiScale', prevUi);
+        root.removeAttribute('data-ui');
+        root.style.setProperty('--body-font-size', bodyBefore);
+        await wait(40);
+
+        return { bodyBefore, edBefore, bodyAfter, edAfter, pvAfter, h1After, uiAttr, titleAfter, storedUi, atMax, back };
+      })()`);
+      assert.equal(r.bodyAfter, '20px', '改正文档位应写到 --body-font-size');
+      assert.ok(r.edAfter > r.edBefore, `编辑器字号应跟着变大（${r.edBefore} → ${r.edAfter}）`);
+      assert.ok(r.pvAfter >= 19.5, `预览正文也应跟着变大，实际 ${r.pvAfter}`);
+      assert.equal(r.uiAttr, 'lg', '界面档位应挂到 html[data-ui]');
+      assert.ok(r.titleAfter > 13.5, `侧栏标题字号应跟着放大，实际 ${r.titleAfter}`);
+      assert.equal(r.storedUi, 'lg', '界面档位应持久化');
+      assert.equal(r.atMax, 20, '已到最大档时再调大不应越界');
+      assert.equal(r.back, 18, '调小应回到上一档');
+    });
+
+    await t.test('收藏：未收藏的行不露星，收藏的行带左细线类', async () => {
+      const r = await evalJson(client, `(() => {
+        const rows = [...document.querySelectorAll('.note-item')];
+        const plain = rows.find((row) => {
+          const s = row.querySelector('.star-btn');
+          return s && !s.classList.contains('on') && !row.classList.contains('active');
+        });
+        if (!plain) return { skip: true, hasRows: rows.length };
+        const star = plain.querySelector('.star-btn');
+        const cs = getComputedStyle(star);
+        const before = { opacity: cs.opacity, pointer: cs.pointerEvents, cls: plain.classList.contains('is-starred') };
+        // 程序化点击（pointer-events:none 挡不住 .click()），模拟收藏一次再取消
+        star.click();
+        const after = { cls: plain.classList.contains('is-starred'), on: star.classList.contains('on'), text: star.textContent };
+        star.click();
+        const undone = { cls: plain.classList.contains('is-starred'), on: star.classList.contains('on'), text: star.textContent };
+        const starredRows = rows.filter((row) => row.querySelector('.star-btn.on'));
+        return {
+          hasRows: rows.length,
+          before, after, undone,
+          starredAllTagged: starredRows.every((row) => row.classList.contains('is-starred')),
+        };
+      })()`);
+      assert.ok(r.hasRows > 0, '测试库应至少有笔记行');
+      if (r.skip) return;
+      assert.equal(r.before.opacity, '0', '未收藏的行默认不显示星（悬停才淡入）');
+      assert.equal(r.before.pointer, 'none', '隐藏的星不吃点击，避免误收藏');
+      assert.equal(r.after.cls, true, '收藏后行要带 is-starred（左侧细线靠它）');
+      assert.equal(r.after.on, true, '收藏后星应变成实心');
+      assert.equal(r.undone.cls, false, '取消收藏后要去掉 is-starred');
+      assert.equal(r.undone.on, false, '取消收藏后星应变回空心');
+      assert.equal(r.starredAllTagged, true, '所有已收藏的行都必须带 is-starred');
+    });
+
     await t.test('未捕获异常会被记进 __nbErrors 并弹提示', async () => {
       const r = await evalJson(client, `(async () => {
         const before = window.__nbErrors.length;

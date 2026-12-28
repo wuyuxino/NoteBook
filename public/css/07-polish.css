@@ -950,3 +950,147 @@ body.compact-list .tree-row { padding-top: 3px; padding-bottom: 3px; }
   border-radius: 4px;
   background: var(--bg-side);
 }
+
+/* ---------------- 字号：正文档位 + 界面缩放 ---------------- */
+.font-btn {
+  font-size: 13.5px;
+  font-weight: 650;
+  letter-spacing: .2px;
+  line-height: 1;
+}
+.menu.font-pop {
+  top: auto;
+  bottom: calc(100% + 6px);
+  right: 8px;
+  left: auto;
+  /* 定宽而不是 min-width：绝对定位的浮层是 shrink-to-fit，
+     靠内容撑出来的宽度会让 grid 的 1fr 塌成「按文字宽」，
+     两组档位就左右不齐、右边空一块。给死宽度，1fr 才真的等分。 */
+  width: 268px;
+  min-width: 0;
+  max-width: calc(100vw - 16px);
+  padding: 9px 10px 8px;
+}
+.fp-group + .fp-group { margin-top: 8px; }
+.fp-label {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  margin-bottom: 5px;
+}
+.fp-note { color: var(--text-faint); font-size: 10.5px; margin-left: 4px; }
+.fp-opts {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+#fp-ui { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.fp-opts button {
+  width: 100%;
+  height: 26px;
+  padding: 0;
+  text-align: center;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-sm);
+  background: var(--bg-input);
+  color: var(--text-dim);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.fp-opts button:hover { background: var(--bg-hover); color: var(--text); }
+.fp-opts button.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.fp-hint {
+  margin-top: 9px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+.fp-hint b { color: var(--text-dim); font-weight: 600; }
+
+/* 界面字号：只放大「读字」的地方，不动机器算出来的尺寸（行高/间距/progress 条），
+   免得像整页强行缩放那样出现半像素错位 */
+:root { --ui-scale: 1; }
+html[data-ui="lg"] { --ui-scale: 1.12; }
+html[data-ui="xl"] { --ui-scale: 1.26; }
+html[data-ui]:not([data-ui="base"]) .note-item-title { font-size: calc(13.5px * var(--ui-scale)); }
+html[data-ui]:not([data-ui="base"]) .note-item-meta { font-size: calc(11px * var(--ui-scale)); }
+html[data-ui]:not([data-ui="base"]) .tag-chip { font-size: calc(12px * var(--ui-scale)); height: auto; min-height: 24px; padding: 2px 9px; }
+html[data-ui]:not([data-ui="base"]) .tag-chip-count { font-size: calc(10.5px * var(--ui-scale)); }
+html[data-ui]:not([data-ui="base"]) #search { font-size: calc(13px * var(--ui-scale)); }
+html[data-ui]:not([data-ui="base"]) #note-name { font-size: calc(15.5px * var(--ui-scale)); }
+html[data-ui]:not([data-ui="base"]) .title-extension { font-size: calc(11.5px * var(--ui-scale)); }
+html[data-ui]:not([data-ui="base"]) .menu button { font-size: calc(12.5px * var(--ui-scale)); }
+html[data-ui]:not([data-ui="base"]) .menu.foot-more button { font-size: calc(12px * var(--ui-scale)); }
+html[data-ui]:not([data-ui="base"]) .statusbar { font-size: calc(11.5px * var(--ui-scale)); }
+html[data-ui]:not([data-ui="base"]) .sidebar-foot { font-size: calc(11.5px * var(--ui-scale)); }
+html[data-ui]:not([data-ui="base"]) .list-empty { font-size: calc(12.5px * var(--ui-scale)); }
+html[data-ui]:not([data-ui="base"]) .modal-title { font-size: calc(14px * var(--ui-scale)); }
+html[data-ui]:not([data-ui="base"]) .modal-text,
+html[data-ui]:not([data-ui="base"]) .modal-hint { font-size: calc(12.5px * var(--ui-scale)); }
+
+/* 浮层自己的按钮不吃界面缩放：5 个档位横排，字一大就会顶出边框 */
+.font-pop .fp-opts button { font-size: 12px; height: 26px; }
+.font-pop .fp-label { font-size: 11.5px; }
+.font-pop .fp-note, .font-pop .fp-hint { font-size: 10.5px; }
+
+/* ---------------- 收藏：不再整列空心星星 ---------------- */
+/* 一句话：未收藏的行压根不出现星，鼠标移到那行（或被选中 / 键盘聚焦）才淡入一个 ☆；
+   已收藏的行常显一颗更小的琥珀色 ★，另在行左侧压一小条同色细线，
+   扫列表时靠那条线认「收藏」，星只在需要动手时才露面。 */
+.note-item .star-btn {
+  /* 放在标题那一行的右上角（标题本来就留了 18px 给星），
+     不能放垂直居中——那会正好压在第二行的「字数」上 */
+  right: 3px;
+  top: 6px;
+  transform: none;
+  font-size: 13px;
+  padding: 1px 3px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s, color .12s, background .12s;
+}
+.note-item:hover .star-btn,
+.note-item.active .star-btn,
+.note-item .star-btn:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.note-item .star-btn.on {
+  /* 收藏态本身不再常驻一颗星——左侧那条线已经说明「这篇收藏了」，
+     星只在 hover / 选中时露面（否则会压在右侧的字数上） */
+  opacity: 0;
+  pointer-events: none;
+  font-size: 11px;
+  color: #e2a33c;
+}
+.note-item:hover .star-btn.on,
+.note-item.active .star-btn.on { opacity: 1; color: #f0a72c; }
+.note-item .star-btn.on:hover { background: transparent; }
+.note-item .note-item-title { padding-right: 18px; }
+
+/* 收藏行的左细线：比星更早被眼睛抓到，又几乎不占位置 */
+.note-item.is-starred::before {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 9px;
+  bottom: 9px;
+  width: 2px;
+  border-radius: 2px;
+  background: #e2a33c;
+  opacity: .55;
+}
+.note-item.is-starred:hover::before,
+.note-item.is-starred.active::before { opacity: .9; }
+
+/* 紧凑列表里星只在 hover 出现，细线短一点 */
+body.compact-list .note-item.is-starred::before { top: 6px; bottom: 6px; opacity: .5; }
+body.compact-list .note-item .star-btn { font-size: 12px; }
+body.compact-list .note-item .star-btn.on { font-size: 10px; }

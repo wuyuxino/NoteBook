@@ -80,6 +80,7 @@
             <rect x="3" y="3" width="18" height="18" rx="4"/><path d="M7.5 12.2l3 3 6-6.4"/>
           </svg>
         </button>
+        <button id="btn-font" class="icon-btn font-btn" title="字号：正文字号 / 界面字号" aria-label="字号" aria-haspopup="true" aria-expanded="false">A</button>
         <button id="btn-theme" class="icon-btn theme-btn" title="切换主题（深 / 浅 / 暖纸）" aria-label="切换主题">
           <svg class="ico-theme-dark" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/>
@@ -180,6 +181,27 @@
             <path d="M4 5.5h16M4 12h16M4 18.5h16"/>
           </svg><span>紧凑列表</span>
         </button>
+      </div>
+      <div id="font-menu" class="menu font-pop" hidden>
+        <div class="fp-group">
+          <div class="fp-label">正文字号<span class="fp-note">（编辑器 + 预览）</span></div>
+          <div class="fp-opts" id="fp-body">
+            <button type="button" data-body="13">小</button>
+            <button type="button" data-body="14.5">标准</button>
+            <button type="button" data-body="16">大</button>
+            <button type="button" data-body="18">特大</button>
+            <button type="button" data-body="20">超大</button>
+          </div>
+        </div>
+        <div class="fp-group">
+          <div class="fp-label">界面字号<span class="fp-note">（侧栏 / 菜单 / 状态栏）</span></div>
+          <div class="fp-opts" id="fp-ui">
+            <button type="button" data-ui="base">标准</button>
+            <button type="button" data-ui="lg">大</button>
+            <button type="button" data-ui="xl">特大</button>
+          </div>
+        </div>
+        <div class="fp-hint">Ctrl <b>+</b> <b>−</b> 缩放整个窗口</div>
       </div>
     </div>
   </aside>

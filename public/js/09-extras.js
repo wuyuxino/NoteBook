@@ -569,3 +569,123 @@ window.addEventListener('beforeunload', (event) => {
 });
 
 // 心跳已并入 /api/events 的 SSE 长连接（服务端每 20 秒发保活帧），不再单独轮询
+
+/* ================================================================
+ *  字号：正文档位（--body-font-size）+ 界面缩放（html[data-ui]）
+ *  正文是阅读面，一个 CSS 变量就能同时带动编辑器与预览（标题用 em 跟着走）；
+ *  界面字全是写死的 px，所以另做一个精选覆盖层，只放大真正「读字」的那几处。
+ * ================================================================ */
+(function initFontSize() {
+  const BODY_STEPS = [13, 14.5, 16, 18, 20];
+  const BODY_DEFAULT = 14.5;
+  const UI_STEPS = ['base', 'lg', 'xl'];
+  const UI_LABEL = { base: '标准', lg: '大', xl: '特大' };
+  const root = document.documentElement;
+
+  const btn = document.getElementById('btn-font');
+  const pop = document.getElementById('font-menu');
+  if (!btn || !pop) return;
+
+  const readBody = () => {
+    const v = parseFloat(localStorage.getItem(LS.bodyFont));
+    return BODY_STEPS.indexOf(v) >= 0 ? v : BODY_DEFAULT;
+  };
+  const readUi = () => {
+    const v = localStorage.getItem(LS.uiScale);
+    return UI_STEPS.indexOf(v) >= 0 ? v : 'base';
+  };
+
+  function paintBody(px) {
+    root.style.setProperty('--body-font-size', px + 'px');
+    // 字越大行距略收（1.78 → 1.70），否则一屏字太少、长文翻起来累
+    root.style.setProperty('--body-line-height', String(px >= 18 ? 1.7 : px >= 16 ? 1.74 : 1.78));
+  }
+  function paintUi(v) {
+    if (v === 'base') root.removeAttribute('data-ui');
+    else root.setAttribute('data-ui', v);
+    btn.title = '字号：正文 ' + readBody() + 'px / 界面 ' + UI_LABEL[v];
+  }
+  function sync() {
+    const body = readBody();
+    const ui = readUi();
+    pop.querySelectorAll('#fp-body button').forEach((b) => {
+      b.classList.toggle('on', parseFloat(b.dataset.body) === body);
+    });
+    pop.querySelectorAll('#fp-ui button').forEach((b) => {
+      b.classList.toggle('on', b.dataset.ui === ui);
+    });
+  }
+  function close() {
+    pop.hidden = true;
+    btn.classList.remove('on');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+  function open() {
+    sync();
+    pop.hidden = false;
+    btn.classList.add('on');
+    btn.setAttribute('aria-expanded', 'true');
+    // 侧栏被拖得比浮层还窄时，浮层会有一截跑到窗口外：量一下真实位置，
+    // 用 translateX 往回推（不改 left/right 锚点，关掉再开时才不会越偏越远）
+    pop.style.transform = 'none';
+    const r = pop.getBoundingClientRect();
+    let dx = 0;
+    if (r.right > window.innerWidth - 8) dx = window.innerWidth - 8 - r.right;
+    if (r.left + dx < 8) dx = 8 - r.left;
+    if (dx) pop.style.transform = 'translateX(' + Math.round(dx) + 'px)';
+  }
+  const toggle = () => (pop.hidden ? open() : close());
+
+  window.nbFont = {
+    body: () => readBody(),
+    ui: () => readUi(),
+    setBody(px) {
+      const v = BODY_STEPS.indexOf(px) >= 0 ? px : BODY_DEFAULT;
+      localStorage.setItem(LS.bodyFont, String(v));
+      paintBody(v);
+      paintUi(readUi());
+      sync();
+      return v;
+    },
+    setUi(v) {
+      const x = UI_STEPS.indexOf(v) >= 0 ? v : 'base';
+      localStorage.setItem(LS.uiScale, x);
+      paintUi(x);
+      sync();
+      return x;
+    },
+    bigger() {
+      const i = BODY_STEPS.indexOf(readBody());
+      return window.nbFont.setBody(BODY_STEPS[Math.min(BODY_STEPS.length - 1, i + 1)]);
+    },
+    smaller() {
+      const i = BODY_STEPS.indexOf(readBody());
+      return window.nbFont.setBody(BODY_STEPS[Math.max(0, i - 1)]);
+    },
+  };
+
+  paintBody(readBody());
+  paintUi(readUi());
+  sync();
+
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggle();
+  });
+  pop.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.body) window.nbFont.setBody(parseFloat(b.dataset.body));
+    else if (b.dataset.ui) window.nbFont.setUi(b.dataset.ui);
+  });
+  document.addEventListener('click', (e) => {
+    if (pop.hidden) return;
+    if (pop.contains(e.target) || btn.contains(e.target)) return;
+    close();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !pop.hidden) close();
+  });
+  window.addEventListener('resize', () => { if (!pop.hidden) close(); });
+})();
