@@ -54,6 +54,7 @@ const el = {
   btnNewEmpty: document.getElementById('btn-new-empty'),
   btnTheme: document.getElementById('btn-theme'),
   btnDelete: document.getElementById('btn-delete'),
+  btnStarNote: document.getElementById('btn-star-note'),
   btnClean: document.getElementById('btn-clean'),
   btnFoldAll: document.getElementById('btn-fold-all'),
   welcome: document.getElementById('welcome'),
@@ -303,6 +304,20 @@ function fitNoteTitle() {
 function setNoteName(text) {
   el.noteName.value = text;
   fitNoteTitle();
+  syncNoteStar();
+}
+
+/** 顶栏右上角的收藏星：跟着当前笔记走（列表 / 抽屉取消收藏时也一起改） */
+function syncNoteStar() {
+  const b = el.btnStarNote;
+  if (!b) return;
+  const has = !!state.currentId;
+  b.hidden = !has;
+  if (!has) return;
+  const on = isStarred(state.currentId);
+  b.classList.toggle('on', on);
+  b.title = on ? '取消收藏' : '收藏这篇';
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
 }
 
 function setStatus(text, kind = '') {

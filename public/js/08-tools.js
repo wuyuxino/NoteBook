@@ -7,9 +7,9 @@
  *  工具栏与快捷键
  * ================================================================ */
 
-const insertMenu = document.getElementById('insert-menu');
-const btnInsertMore = document.getElementById('btn-insert-more');
-function closeInsertMenu() { if (insertMenu) insertMenu.hidden = true; }
+/* 「＋」弹出菜单已取消：所有内容块按钮都平铺在顶栏第二行，这里保留空实现给旧调用点 */
+function closeInsertMenu() {}
+
 
 /* 真正执行插入：工具栏按钮和「＋」菜单共用 */
 function runInsert(kind) {
@@ -32,56 +32,34 @@ function runInsert(kind) {
   if (snippet) insertSnippet(snippet);
 }
 
-/* 菜单不在插入组里了（避免被横向滚动 / 渐隐裁掉），打开时按按钮位置贴上去 */
-function openInsertMenu() {
-  if (!insertMenu) return;
-  insertMenu.hidden = false;
-  const r = btnInsertMore.getBoundingClientRect();
-  const w = insertMenu.offsetWidth;
-  const h = insertMenu.offsetHeight;
-  let left = Math.min(r.right - w, innerWidth - w - 10);
-  left = Math.max(10, left);
-  let top = r.bottom + 6;
-  if (top + h > innerHeight - 10) top = Math.max(10, r.top - 6 - h);
-  insertMenu.style.left = left + 'px';
-  insertMenu.style.top = top + 'px';
-}
+/* ================================================================
+ *  顶栏第二行格式条：行内格式 + 全部内容块按钮都常驻这一行
+ * ================================================================ */
 
-if (el.insertGroup) {
-  el.insertGroup.addEventListener('click', (event) => {
-    if (event.target.closest('#btn-insert-more')) {
-      if (!insertMenu) return;
-      if (insertMenu.hidden) openInsertMenu(); else closeInsertMenu();
-      return;
-    }
-    const btn = event.target.closest('[data-insert]');
-    if (!btn) return;
-    closeInsertMenu();
-    runInsert(btn.dataset.insert);
-  });
+const fmtRow = document.getElementById('fmt-row');
 
-  // 插入组横向滚动时菜单位置会失效，直接收起
-  el.insertGroup.addEventListener('scroll', closeInsertMenu, { passive: true });
-}
-
-if (insertMenu) {
-  // 阻止按钮夺走编辑器焦点，保证行内包裹时选区不丢
-  insertMenu.addEventListener('mousedown', (event) => {
+if (fmtRow) {
+  // mousedown 拦掉，按钮点下去不夺焦，编辑器里的选区还在（行内包裹全靠这个）
+  fmtRow.addEventListener('mousedown', (event) => {
     if (event.target.closest('[data-insert]')) event.preventDefault();
   });
-  insertMenu.addEventListener('click', (event) => {
+  fmtRow.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-insert]');
     if (!btn) return;
-    closeInsertMenu();
     runInsert(btn.dataset.insert);
   });
+  // 按钮多到放不下时，右端渐隐提示还能横滚（内容够宽时什么都不会出现）
+  const syncRowFade = () => {
+    const can = fmtRow.scrollWidth > fmtRow.clientWidth + 1;
+    fmtRow.classList.toggle('is-scrollable', can);
+    fmtRow.classList.toggle('at-start', fmtRow.scrollLeft <= 1);
+    fmtRow.classList.toggle('at-end', fmtRow.scrollLeft + fmtRow.clientWidth >= fmtRow.scrollWidth - 1);
+  };
+  syncRowFade();
+  fmtRow.addEventListener('scroll', syncRowFade, { passive: true });
+  window.addEventListener('resize', syncRowFade);
 }
 
-document.addEventListener('click', (event) => {
-  if (!insertMenu || insertMenu.hidden) return;
-  if (event.target.closest('#insert-menu') || event.target.closest('#btn-insert-more')) return;
-  closeInsertMenu();
-});
 
 el.fileInput.addEventListener('change', async () => {
   const file = el.fileInput.files && el.fileInput.files[0];
@@ -998,6 +976,13 @@ window.addEventListener('resize', () => fitNoteTitle());
 
 el.btnNewEmpty.addEventListener('click', () => createNote());
 el.btnDelete.addEventListener('click', deleteNote);
+if (el.btnStarNote) {
+  el.btnStarNote.addEventListener('click', () => {
+    if (!state.currentId) return;
+    toggleStar(state.currentId);
+    toast(isStarred(state.currentId) ? '已收藏（左侧收藏里能找到）' : '已取消收藏');
+  });
+}
 
 el.btnOutline.addEventListener('click', () => toggleDrawer('outline'));
 el.btnBacklink.addEventListener('click', () => toggleDrawer('backlink'));

@@ -307,6 +307,8 @@ function syncStarUI(id) {
   const on = isStarred(id);
   const label = on ? '取消收藏' : '收藏';
   const glyph = on ? '★' : '☆';
+  // 顶栏右上角那颗星也跟着走（同一篇笔记）
+  if (typeof syncNoteStar === 'function' && id === state.currentId) syncNoteStar();
   document.querySelectorAll('.note-item[data-id]').forEach((row) => {
     if (row.dataset.id !== id) return;
     row.classList.toggle('is-starred', on);

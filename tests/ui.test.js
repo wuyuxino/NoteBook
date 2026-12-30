@@ -385,38 +385,57 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
 
     await t.test('工具条是等大图标按钮，面包屑指向当前分类且可点回去', async () => {
       const icons = await evalJson(client, `(() => {
-        const btns = Array.from(document.querySelectorAll('.insert-group .insert-btn.icon-insert'));
+        const btns = Array.from(document.querySelectorAll('#fmt-row [data-insert]'));
+        const inline = ['bold', 'italic', 'code', 'sup', 'sub', 'link'];
+        const glyph = ['footnote', 'math', 'mathblock', 'emoji'];
         return btns.map((b) => {
           const r = b.getBoundingClientRect();
           return {
-            title: b.title,
+            kind: b.dataset.insert,
             w: Math.round(r.width),
             h: Math.round(r.height),
             svg: !!b.querySelector('svg'),
-            label: b.textContent.trim(),
+            text: b.textContent.trim(),
+            soft: inline.includes(b.dataset.insert) || glyph.includes(b.dataset.insert),
+            hasBorder: getComputedStyle(b).borderTopWidth !== '0px',
+            hasBg: getComputedStyle(b).backgroundColor !== 'rgba(0, 0, 0, 0)',
           };
         });
       })()`);
-      assert.ok(icons.length >= 5, `工具条至少 5 个图标按钮，实际 ${icons.length}`);
+      // 「＋」弹出菜单取消后，全部内容块按钮都平铺在这一行（行内 6 + 内容块 23）
+      assert.ok(icons.length >= 25, `第二行至少 25 个按钮，实际 ${icons.length}`);
       assert.deepStrictEqual(
-        [...new Set(icons.map((i) => `${i.w}x${i.h}`))], ['24x24'],
-        `所有图标按钮应同为 24×24，实际 ${icons.map((i) => `${i.w}x${i.h}`).join(', ')}`,
+        [...new Set(icons.map((i) => `${i.w}x${i.h}`))], ['26x26'],
+        `所有按钮应同为 26×26，实际 ${icons.map((i) => `${i.w}x${i.h}`).join(', ')}`,
       );
-      // 插入条外框（卡片）必须和 [编辑|分屏|预览]、导出按钮同高，且同一水平线
+      // 无框清爽样式：除了行内字母/符号按钮，其余必须带 svg 图标，且全部没有边框、没有底色
+      assert.deepStrictEqual(icons.filter((i) => !i.soft && !i.svg).map((i) => i.kind), [],
+        '内容块按钮都应是 svg 图标');
+      assert.deepStrictEqual(icons.filter((i) => i.hasBorder || i.hasBg).map((i) => i.kind), [],
+        '所有按钮都应无边框无底色（hover 才有底色）');
       const boxes = await evalJson(client, `(() => {
         const box = (sel) => { const r = document.querySelector(sel).getBoundingClientRect();
-          return { h: Math.round(r.height), top: Math.round(r.top), bottom: Math.round(r.bottom) }; };
-        return { insert: box('.insert-group'), mode: box('.mode-switch'), export: box('#btn-export') };
+          return { h: Math.round(r.height), top: Math.round(r.top), bottom: Math.round(r.bottom),
+                   cy: Math.round(r.top + r.height / 2), left: Math.round(r.left) }; };
+        return { bar: box('#fmt-row'), header: box('.toolbar'),
+                 fmt: box('#fmt-row [data-insert="bold"]'), block: box('#fmt-row [data-insert="table"]'),
+                 mode: box('.mode-switch'), export: box('#btn-export'),
+                 divider: getComputedStyle(document.querySelector('.workspace > .toolbar')).borderBottomWidth,
+                 rowBorder: getComputedStyle(document.querySelector('#fmt-row')).borderBottomWidth };
       })()`);
-      const hs = [boxes.insert.h, boxes.mode.h, boxes.export.h];
-      assert.strictEqual(new Set(hs).size, 1, `插入条 / 分段控件 / 导出应同高，实际 ${hs.join(' / ')}`);
-      assert.deepStrictEqual(
-        [boxes.insert.top, boxes.insert.bottom], [boxes.mode.top, boxes.mode.bottom],
-        `插入条与分段控件应上下对齐，实际 ${JSON.stringify(boxes)}`,
-      );
-      // 除了最右边的「＋」，其余都该是 svg 图标而不是文字芯片
-      assert.deepStrictEqual(icons.filter((i) => !i.svg && i.label !== '＋').map((i) => i.title), [],
-        '除「＋更多」外不应再有文字芯片按钮');
+      assert.ok(boxes.bar.h > 0, '第二行格式条应存在');
+      assert.ok(Math.abs(boxes.bar.top - boxes.header.bottom) <= 1,
+        `格式条应紧贴标题行下方，实际 ${boxes.header.bottom} → ${boxes.bar.top}`);
+      assert.strictEqual(boxes.divider, '1px', '标题行与格式条之间应有那道分割线');
+      assert.strictEqual(boxes.rowBorder, '1px', '格式条下方也应有收边线');
+      assert.ok(Math.abs(boxes.block.cy - boxes.fmt.cy) <= 1,
+        `行内格式与内容块按钮应同一条水平线（中心差 ≤1px），实际 ${boxes.fmt.cy} / ${boxes.block.cy}`);
+      assert.ok(Math.abs(boxes.bar.left - boxes.header.left) <= 1,
+        `格式条应与标题行同一起点，实际 ${boxes.header.left} / ${boxes.bar.left}`);
+      assert.ok(boxes.fmt.left > boxes.bar.left + 10 && boxes.fmt.left < boxes.bar.left + 30,
+        `第一个格式按钮应贴左（内边距 10~30px），实际 ${boxes.fmt.left - boxes.bar.left}px`);
+      assert.strictEqual(boxes.mode.h, boxes.export.h,
+        `分段控件与导出仍应同高，实际 ${boxes.mode.h} / ${boxes.export.h}`);
 
       const crumb = await evalJson(client, `(async () => {
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -513,57 +532,64 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
       assert.strictEqual(out.allOpen, 41, '展开态仍应是全量 40 个 + 收起');
     });
 
-    await t.test('右侧操作区收成「导出 + 排版 + ⋯」，撤销按钮已撤、清理 HTML 收进浮层', async () => {
-      const out = await evalJson(client, `(async () => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const more = document.getElementById('btn-tool-more');
-        const menu = document.getElementById('tool-more-menu');
-        const icons = Array.from(document.querySelectorAll('.toolbar-actions > .icon-btn, .tool-more-wrap > .icon-btn'))
+    await t.test('右侧操作区只剩「导出 + 收藏 + 删除」，排版/清理 HTML 进了格式条、涂鸦板进了侧栏头部', async () => {
+      const out = await evalJson(client, `(() => {
+        const icons = Array.from(document.querySelectorAll('.toolbar-actions > .icon-btn'))
           .map((b) => { const r = b.getBoundingClientRect(); return r.width + 'x' + r.height; });
-        const ig = document.querySelector('.insert-group').getBoundingClientRect();
+        const seps = [...document.querySelectorAll('.toolbar-actions > .act-sep')].map((e) => e.getBoundingClientRect());
+        const ex = document.getElementById('btn-export').getBoundingClientRect();
+        const star = document.getElementById('btn-star-note');
+        const starR = star.getBoundingClientRect();
+        const del = document.getElementById('btn-delete').getBoundingClientRect();
+        const sepMid = seps[1] || seps[0];
+        const sepX = Math.round(sepMid.left);
         const ms = document.querySelector('.mode-switch');
-        const mr = ms.getBoundingClientRect();
-        const sepX = mr.left + parseFloat(getComputedStyle(ms, '::before').left);
-        const before = {
+        const tidy = document.getElementById('btn-tidy');
+        const clean = document.getElementById('btn-clean');
+        const headBtns = [...document.querySelectorAll('.sidebar-head .head-actions button')].map((b) => b.id);
+        return {
           undo: !!document.getElementById('btn-undo'),
           redo: !!document.getElementById('btn-redo'),
-          seps: document.querySelectorAll('.toolbar-actions > .act-sep').length,
+          seps: seps.length,
           icons: [...new Set(icons)],
-          caret: !!document.querySelector('#btn-export .ico-caret'),
-          menuHidden: menu.hidden,
+          caret: !!document.querySelector('#btn-export svg'),
+          moreGone: !document.getElementById('btn-tool-more') && !document.getElementById('tool-more-menu'),
           sepHeights: [...new Set([
             ...Array.from(document.querySelectorAll('.act-sep, .insert-sep')).map((e) => getComputedStyle(e).height),
             getComputedStyle(ms, '::before').height,
           ])],
-          sepGapL: Math.round(sepX - ig.right),
-          sepGapR: Math.round(mr.left - sepX),
+          sepGapL: Math.round(sepX - ex.right),
+          sepGapR: Math.round(starR.left - sepX),
+          order: [ex.left, starR.left, del.left].every((v, i, a) => i === 0 || a[i - 1] <= v),
+          tidyInRow: !!tidy && !!tidy.closest('#fmt-row'),
+          cleanInRow: !!clean && !!clean.closest('#fmt-row'),
+          tidyIsFlat: !!tidy && getComputedStyle(tidy).borderTopWidth === '0px'
+            && getComputedStyle(tidy).backgroundColor === 'rgba(0, 0, 0, 0)',
+          headBtns,
+          sketchAfterCommand: headBtns.indexOf('btn-sketch') === headBtns.indexOf('btn-command') + 1,
+          starIsSvg: !!star.querySelector('svg'),
+          starModeIcons: [...document.querySelectorAll('#mode-switch button svg')].length,
+          exportIsSvg: !!document.querySelector('#btn-export > svg'),
+          starBg: getComputedStyle(star).backgroundColor,
         };
-        more.click();
-        await wait(120);
-        const opened = {
-          hidden: menu.hidden,
-          expanded: more.getAttribute('aria-expanded'),
-          items: Array.from(menu.querySelectorAll('button')).map((b) => b.id),
-        };
-        document.body.click();
-        await wait(120);
-        const closed = { hidden: menu.hidden, expanded: more.getAttribute('aria-expanded') };
-        return { before, opened, closed };
       })()`);
-      assert.ok(!out.before.undo && !out.before.redo, '撤销/重做按钮应从顶栏撤掉');
-      assert.ok(out.before.seps >= 2, `右侧应有两道分段竖线，实际 ${out.before.seps}`);
-      assert.deepStrictEqual(out.before.icons, ['28x28'], `右侧图标应统一 28×28，实际 ${out.before.icons.join(', ')}`);
-      assert.ok(out.before.caret, '导出按钮应带下拉小箭头');
-      assert.deepStrictEqual(out.before.sepHeights, ['14px'],
-        `顶栏分隔线应统一 1px×14px，实际 ${out.before.sepHeights.join(', ')}`);
-      assert.strictEqual(out.before.sepGapL, out.before.sepGapR,
-        `插入条与分段控件之间的竖线应居中，实际左 ${out.before.sepGapL}px / 右 ${out.before.sepGapR}px`);
-      assert.ok(out.before.menuHidden, '⋯ 浮层默认收起');
-      assert.ok(!out.opened.hidden, '点 ⋯ 应展开浮层');
-      assert.strictEqual(out.opened.expanded, 'true', 'aria-expanded 应同步 true');
-      assert.deepStrictEqual(out.opened.items, ['btn-clean', 'btn-sketch', 'btn-delete'],
-        `浮层里应是清理 HTML / 涂鸦板 / 删除，实际 ${out.opened.items.join(', ')}`);
-      assert.ok(out.closed.hidden && out.closed.expanded === 'false', '点外面应收起浮层');
+      assert.ok(!out.undo && !out.redo, '撤销/重做按钮应从顶栏撤掉');
+      assert.strictEqual(out.seps, 2, `右侧应有两道分段竖线，实际 ${out.seps}`);
+      assert.deepStrictEqual(out.icons, ['28x28'], `右侧图标应统一 28×28，实际 ${out.icons.join(', ')}`);
+      assert.ok(out.caret, '导出按钮应带下拉小箭头');
+      assert.ok(out.moreGone, '⋯ 更多操作浮层应整体取消');
+      assert.deepStrictEqual(out.sepHeights, ['14px'],
+        `顶栏分隔线应统一 1px×14px，实际 ${out.sepHeights.join(', ')}`);
+      assert.ok(Math.abs(out.sepGapL - out.sepGapR) <= 1,
+        `导出与收藏之间的竖线应居中（左右差 ≤1px），实际左 ${out.sepGapL}px / 右 ${out.sepGapR}px`);
+      assert.ok(out.order, '右上角顺序应是 导出 → 收藏 → 删除');
+      assert.ok(out.starIsSvg, '收藏按钮应是描边星标图标（不是文字 ☆）');
+      assert.strictEqual(out.starModeIcons, 3, '三种视图应是 3 个图标按钮');
+      assert.ok(out.exportIsSvg, '导出按钮应是图标（带小三角）');
+      assert.strictEqual(out.starBg, 'rgba(0, 0, 0, 0)', '收藏按钮默认无底色');
+      assert.ok(out.tidyInRow && out.cleanInRow, '优化排版 / 清理 HTML 标签应挪进第二行格式条');
+      assert.ok(out.tidyIsFlat, '挪进格式条的按钮应是无框样式');
+      assert.ok(out.sketchAfterCommand, `涂鸦板按钮应紧跟命令面板，实际顺序 ${out.headBtns.join(' → ')}`);
     });
 
     await t.test('文件名右下角的 .md 紧贴名字，输入时输入框跟着变宽', async () => {
@@ -945,7 +971,19 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
 
         const html = inlineMd(afterSup, 1);
         const barActs = [...fmtBar.querySelectorAll('button[data-act]')].map((b) => b.dataset.act);
-        const menuItems = [...document.querySelectorAll('#insert-menu [data-insert]')].map((b) => b.dataset.insert);
+        const menuItems = [...document.querySelectorAll('#fmt-row [data-insert]')].map((b) => b.dataset.insert);
+        const rowKinds = [...document.querySelectorAll('#fmt-row [data-insert]')].map((b) => b.dataset.insert);
+
+        // 第二行常驻格式条：点「加粗」应该就地包住选中文字（不用先展开 ＋ 菜单）
+        ed.value = '加粗测试文字';
+        markEdited();
+        ed.focus();
+        ed.setSelectionRange(0, 4);
+        const boldBtn = document.querySelector('#fmt-row [data-insert="bold"]');
+        boldBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        boldBtn.click();
+        await wait(40);
+        const afterBoldRow = ed.value;
 
         ed.value = backup;
         markEdited();
@@ -955,6 +993,8 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
           hasSupTag: /<sup>2<\\/sup>/.test(html),
           barActs,
           menuItems,
+          rowKinds,
+          afterBoldRow,
           plain: /<sub>|<sup>/.test(inlineMd('普通 2 号文字：2-3', 1)),
         };
       })()`);
@@ -963,7 +1003,12 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
       assert.equal(r.hasSubTag, true, '预览应把 ~2~ 渲成 <sub>');
       assert.equal(r.hasSupTag, true, '预览应把 ^2^ 渲成 <sup>');
       assert.ok(r.barActs.includes('sup') && r.barActs.includes('sub'), '选区浮条应有上标 / 下标按钮');
-      assert.ok(r.menuItems.includes('sup') && r.menuItems.includes('sub'), '插入菜单应有上标 / 下标');
+      assert.ok(r.menuItems.includes('sup') && r.menuItems.includes('sub'), '格式条应有上标 / 下标');
+      assert.deepStrictEqual(r.rowKinds.slice(0, 6), ['bold', 'italic', 'code', 'sup', 'sub', 'link'],
+        `格式条最左应是 加粗/斜体/行内代码/上标/下标/链接，实际 ${r.rowKinds.slice(0, 6).join(',')}`);
+      assert.ok(['table', 'todo', 'image', 'toc', 'math', 'emoji'].every((k) => r.rowKinds.includes(k)),
+        '目录 / 表格 / 公式 / 表情等内容块也应平铺在这一行');
+      assert.strictEqual(r.afterBoldRow, '**加粗测试**文字', `点格式条「加粗」应只包住选中的 4 个字，实际：${r.afterBoldRow}`);
       assert.equal(r.plain, false, '普通数字不能被误渲成上下标');
     });
 
