@@ -184,3 +184,77 @@ input, textarea { font-family: inherit; color: inherit; }
 }
 ::-webkit-scrollbar-thumb:hover { background-clip: content-box; background-color: var(--text-faint); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+[data-theme="green"] {
+  color-scheme: light;
+  --bg: #e9f2e7;
+  --bg-side: #dfeadd;
+  --bg-input: #f4faf3;
+  --bg-hover: #d7e5d4;
+  --bg-active: #cce0c8;
+  --border: #c3d6c0;
+  --border-soft: #d3e3d0;
+  --text: #243021;
+  --text-dim: #566550;
+  --text-faint: #879480;
+  --accent: #3f8f5c;
+  --accent-soft: rgba(63, 143, 92, .14);
+  --danger: #b0463c;
+  --shadow: 0 8px 28px rgba(40, 60, 40, .12), 0 1px 2px rgba(40, 60, 40, .05);
+  --popup-bg: #f5fbf4;
+  --popup-shadow: 0 18px 50px rgba(40, 60, 40, .2), 0 0 0 1px rgba(40, 60, 40, .06);
+  --mask: rgba(30, 42, 28, .42);
+  --tc-red: #a62f2a;
+  --tc-orange: #8a5a10;
+  --tc-yellow: #7a6100;
+  --tc-green: #1d6b3a;
+  --tc-blue: #1a557f;
+  --tc-purple: #5c3f96;
+  --tc-gray: #5d675a;
+  --code-kw: #b02a3e;
+  --code-str: #22693a;
+  --code-num: #1f5d94;
+  --code-com: #7f8d7a;
+  --code-fn: #6a3fa0;
+  --code-var: #94501d;
+  --code-type: #1f5d94;
+  --code-meta: #216b52;
+  --code-tag: #2b6b34;
+}
+
+[data-theme="slate"] {
+  color-scheme: light;
+  --bg: #eef1f5;
+  --bg-side: #e4e9ef;
+  --bg-input: #f7f9fc;
+  --bg-hover: #dfe4ec;
+  --bg-active: #d5dce7;
+  --border: #d0d7e2;
+  --border-soft: #dde3ec;
+  --text: #2a3038;
+  --text-dim: #5a6472;
+  --text-faint: #8b95a3;
+  --accent: #5b7fa6;
+  --accent-soft: rgba(91, 127, 166, .15);
+  --danger: #b8463f;
+  --shadow: 0 8px 28px rgba(30, 42, 58, .12), 0 1px 2px rgba(30, 42, 58, .05);
+  --popup-bg: #f8fafc;
+  --popup-shadow: 0 18px 50px rgba(30, 42, 58, .2), 0 0 0 1px rgba(30, 42, 58, .07);
+  --mask: rgba(24, 32, 44, .42);
+  --tc-red: #b03a33;
+  --tc-orange: #96591a;
+  --tc-yellow: #7d6400;
+  --tc-green: #246b4e;
+  --tc-blue: #1d5b8f;
+  --tc-purple: #5c468f;
+  --tc-gray: #5f6875;
+  --code-kw: #b03050;
+  --code-str: #2d6b4a;
+  --code-num: #1f5c94;
+  --code-com: #8b95a3;
+  --code-fn: #6644a0;
+  --code-var: #98501f;
+  --code-type: #1f5c94;
+  --code-meta: #25705f;
+  --code-tag: #2d6b4a;
+}

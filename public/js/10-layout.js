@@ -121,9 +121,9 @@ insertGroupEl?.addEventListener('scroll', syncInsertScrollHint, { passive: true 
  *  主题 / 视图模式 / 初始化
  * ================================================================ */
 
-const THEME_ORDER = ['dark', 'light', 'paper'];
+const THEME_ORDER = ['dark', 'light', 'paper', 'green', 'slate'];
 
-const THEME_LABEL = { dark: '深色', light: '浅色', paper: '暖纸' };
+const THEME_LABEL = { dark: '深色', light: '浅色', paper: '暖纸', green: '护眼绿', slate: '灰蓝' };
 
 function nextTheme() {
   const cur = document.documentElement.dataset.theme || 'dark';

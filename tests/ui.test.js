@@ -1820,6 +1820,97 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
       assert.equal(r.closed, true, '测试结束画板要关掉');
     });
 
+    await t.test('涂鸦板：草稿自动暂存，关板/刷新重开后笔迹还在', async () => {
+      const r1 = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const canvas = document.getElementById('sketch-canvas');
+        const clr = document.getElementById('sketch-clear');
+        document.getElementById('btn-sketch').click();
+        await wait(300);
+        clr.click(); await wait(120); clr.click(); await wait(240);
+        const draftAfterClear = window.nbSketch.draft();
+
+        const rect = canvas.getBoundingClientRect();
+        const fire = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, {
+          pointerId: 91, pointerType: 'mouse', isPrimary: true, button: 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+          clientX: rect.left + x, clientY: rect.top + y, bubbles: true, cancelable: true,
+        }));
+        document.querySelector('.sketch-btn[data-tool="pen"]').click(); await wait(60);
+        fire('pointerdown', 120, 150);
+        for (let x = 140; x <= 300; x += 20) fire('pointermove', x, 150);
+        fire('pointerup', 300, 150);
+        await wait(200);
+        const drawn = window.nbSketch.count();
+
+        document.getElementById('sketch-close').click(); await wait(180);
+        const draftAfterClose = window.nbSketch.draft();
+
+        // 重开画板：内存已清空，应该从草稿接回来
+        document.getElementById('btn-sketch').click(); await wait(350);
+        const reopened = window.nbSketch.count();
+        const pt = window.nbSketch.point(0);
+
+        // 清空两次 = 主动丢弃草稿
+        clr.click(); await wait(120); clr.click(); await wait(240);
+        document.getElementById('sketch-close').click(); await wait(150);
+        const draftAfterDiscard = window.nbSketch.draft();
+        document.getElementById('btn-sketch').click(); await wait(300);
+        const afterDiscard = window.nbSketch.count();
+
+        // 再画一笔留给刷新测试
+        document.querySelector('.sketch-btn[data-tool="pen"]').click(); await wait(60);
+        const r2 = canvas.getBoundingClientRect();
+        const fire2 = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, {
+          pointerId: 92, pointerType: 'mouse', isPrimary: true, button: 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+          clientX: r2.left + x, clientY: r2.top + y, bubbles: true, cancelable: true,
+        }));
+        fire2('pointerdown', 200, 260);
+        for (let x = 220; x <= 420; x += 20) fire2('pointermove', x, 260);
+        fire2('pointerup', 420, 260);
+        await wait(200);
+        document.getElementById('sketch-close').click(); await wait(200);
+        return {
+          draftAfterClear: draftAfterClear.length, drawn, draftAfterClose: draftAfterClose.length,
+          reopened, pt, draftAfterDiscard: draftAfterDiscard.length, afterDiscard,
+        };
+      })()`);
+      assert.equal(r1.draftAfterClear, 0, '清空草稿后 localStorage 里不该留草稿');
+      assert.equal(r1.drawn, 1, `画一笔应只有 1 条，实际 ${r1.drawn}`);
+      assert.ok(r1.draftAfterClose > 100, `关板时应已把草稿落盘，实际长度 ${r1.draftAfterClose}`);
+      assert.equal(r1.reopened, 1, `重开画板应接回草稿里的那 1 条，实际 ${r1.reopened}`);
+      assert.ok(r1.pt && r1.pt.x > 80 && r1.pt.y > 100, `恢复的笔迹坐标要落在原来位置，实际 ${JSON.stringify(r1.pt)}`);
+      assert.equal(r1.draftAfterDiscard, 0, '点两次「清空」应把草稿删掉');
+      assert.equal(r1.afterDiscard, 0, '丢弃草稿后重开应该是空画板');
+
+      // 真刷新一次页面：草稿仍应接回来
+      await client.send('Page.reload', { ignoreCache: true });
+      await waitFor('刷新后前端重新初始化', async () => {
+        const ready = await evalJson(client, `(() => {
+          try { return Boolean(typeof state !== 'undefined' && state.notes && state.notes.length); } catch (err) { return false; }
+        })()`);
+        return ready === true;
+      }, 25000, 300);
+
+      const r2 = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        await wait(200);
+        document.getElementById('btn-sketch').click();
+        await wait(420);
+        const cnt = window.nbSketch.count();
+        const pt = window.nbSketch.point(0);
+        const clr = document.getElementById('sketch-clear');
+        clr.click(); await wait(120); clr.click(); await wait(240);
+        const draftLeft = window.nbSketch.draft();
+        document.getElementById('sketch-close').click(); await wait(150);
+        return { cnt, pt, draftLeft: draftLeft.length };
+      })()`);
+      assert.equal(r2.cnt, 1, `刷新页面后重开画板应接回草稿，实际 ${r2.cnt}`);
+      assert.ok(r2.pt && r2.pt.x > 180, `刷新后恢复的笔迹坐标也要对，实际 ${JSON.stringify(r2.pt)}`);
+      assert.equal(r2.draftLeft, 0, '测试收尾把草稿清掉');
+    });
+
     await t.test('未捕获异常会被记进 __nbErrors 并弹提示', async () => {
       const r = await evalJson(client, `(async () => {
         const before = window.__nbErrors.length;
@@ -1873,21 +1964,29 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
         const themeNow = document.documentElement.dataset.theme;
         const closed = menu.hidden;
         const tickedAfter = Array.from(menu.querySelectorAll('[data-theme-pick].on')).map((b) => b.dataset.themePick);
-        // 还原：测试不该改变用户当前主题
-        menu.querySelector('[data-theme-pick="' + (localStorage.getItem('notebook.theme') || 'dark') + '"]');
+        // 新加的两套浅色主题：底色要真的落到 body 上，别和浅色/暖纸撞成一样
+        const bgOf = () => getComputedStyle(document.body).backgroundColor;
+        const lightBg = (applyTheme('light'), await wait(120), bgOf());
+        const greenBg = (applyTheme('green'), await wait(120), bgOf());
+        const slateBg = (applyTheme('slate'), await wait(120), bgOf());
         applyTheme('dark');
         await wait(120);
-        return { opened, items, ticked, opensUp, inside, themeNow, closed, tickedAfter };
+        const darkBg = bgOf();
+        return { opened, items, ticked, opensUp, inside, themeNow, closed, tickedAfter, lightBg, greenBg, slateBg, darkBg };
       })()`);
       if (r.error) assert.fail(r.error);
       assert.strictEqual(r.opened, true, '点主题按钮应打开浮层');
-      assert.deepStrictEqual(r.items, ['dark', 'light', 'paper'], `三个主题项不对：${r.items.join(',')}`);
+      assert.deepStrictEqual(r.items, ['dark', 'light', 'paper', 'green', 'slate'], `主题项不对：${r.items.join(',')}`);
       assert.strictEqual(r.ticked.length, 1, '浮层里应当只有一个打勾项');
       assert.strictEqual(r.opensUp, true, '浮层应向上弹（挂在底栏，向下会跑出窗口）');
       assert.strictEqual(r.inside, true, '浮层应完整落在窗口内');
       assert.strictEqual(r.themeNow, 'paper', '点暖纸应真的切过去');
       assert.strictEqual(r.closed, true, '选完应自动收起');
       assert.deepStrictEqual(r.tickedAfter, ['paper'], '打勾应跟着切到暖纸');
+      assert.strictEqual(r.greenBg, 'rgb(233, 242, 231)', `护眼绿底色不对：${r.greenBg}`);
+      assert.strictEqual(r.slateBg, 'rgb(238, 241, 245)', `灰蓝底色不对：${r.slateBg}`);
+      const uniq = new Set([r.lightBg, r.greenBg, r.slateBg, r.darkBg]);
+      assert.strictEqual(uniq.size, 4, `四套主题的底色不该重复：${[...uniq].join(' / ')}`);
     });
 
     await t.test('搜索语法浮层：点一条把语法骨架写进搜索框', async () => {

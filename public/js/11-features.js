@@ -1289,6 +1289,7 @@ init();
     undoStack.push(cloneStrokes(strokes));
     if (undoStack.length > 120) undoStack.shift();
     redoStack.length = 0;
+    scheduleDraft();
   }
 
   /* 高亮笔：同样的画法，但整条带半透明，盖在文字/图片上也看得清底下 */
@@ -1732,6 +1733,7 @@ init();
       clearSel();
     }
     syncSize();
+    scheduleDraft();
   }
 
   ratioBtns.forEach((b) => b.addEventListener('click', () => setAspect(b.dataset.ratio)));
@@ -2077,6 +2079,7 @@ init();
     strokes = undoStack.pop();
     clearSel();
     redraw();
+    scheduleDraft();
   }
   function redo() {
     if (!redoStack.length) { toast('没有可重做的操作'); return; }
@@ -2084,6 +2087,7 @@ init();
     strokes = redoStack.pop();
     clearSel();
     redraw();
+    scheduleDraft();
   }
 
   function deleteSelected() {
@@ -2163,6 +2167,7 @@ init();
     strokeScale = 1;
     clearSel();
     redraw();
+    saveDraftNow();        // 主动清空 = 明确丢弃草稿
     toast('已清空');
   });
 
@@ -2574,6 +2579,7 @@ init();
         fitBgBox();
         syncPicBtn();
         redraw();
+        scheduleDraft();
         if (!silent) toast('底图已铺上：' + img.naturalWidth + '×' + img.naturalHeight + '，直接在图上批注');
       };
       img.onerror = () => toast('这张图读不出来，换一张试试', true);
@@ -2591,6 +2597,7 @@ init();
     bgBox = null;
     syncPicBtn();
     redraw();
+    scheduleDraft();
     if (!silent) toast('底图已去掉，笔迹留着');
   }
   if (picBtn) {
@@ -2622,6 +2629,64 @@ init();
 
   restoreToolState();
 
+  /* ---- 草稿自动暂存：误关画板 / 刷新 / 崩溃，重开时笔迹还在 ---- */
+  const DRAFT_KEY = 'notebook.sketchDraft';
+  const DRAFT_LIMIT = 2 * 1024 * 1024;   // 一条 localStorage 的安全上限（底图超了就不存底图）
+  let draftTimer = 0;
+  let draftWarned = false;
+
+  function draftText(withBg) {
+    return JSON.stringify({
+      v: 1,
+      at: Date.now(),
+      strokeScale,
+      strokes: cloneStrokes(strokes),
+      bg: withBg && bgDataUrl && bgDataUrl.length < DRAFT_LIMIT ? bgDataUrl : '',
+    });
+  }
+
+  function saveDraftNow() {
+    if (draftTimer) { clearTimeout(draftTimer); draftTimer = 0; }
+    if (!strokes.length && !bgImage) {
+      try { localStorage.removeItem(DRAFT_KEY); } catch { /* 隐私模式忽略 */ }
+      return;
+    }
+    let text = '';
+    try { text = draftText(true); } catch { text = ''; }
+    if (text.length > DRAFT_LIMIT) {
+      // 底图太大：退回只存笔迹
+      try { text = draftText(false); } catch { text = ''; }
+      if (!draftWarned && bgImage) { draftWarned = true; toast('底图太大，这次只暂存了笔迹', true); }
+    }
+    try {
+      if (text && text.length <= DRAFT_LIMIT) localStorage.setItem(DRAFT_KEY, text);
+      else localStorage.removeItem(DRAFT_KEY);
+    } catch {
+      // 配额满了（或隐私模式）：不静默失败，说一声
+      if (!draftWarned) { draftWarned = true; toast('本地存不下了，这次的草稿没暂存', true); }
+      try { localStorage.removeItem(DRAFT_KEY); } catch { /* 忽略 */ }
+    }
+  }
+  function scheduleDraft() {
+    if (draftTimer) return;
+    draftTimer = setTimeout(saveDraftNow, 600);   // 连着画很多笔时只落一次盘
+  }
+
+  /** 打开画板时把上次的草稿接回来（没有就什么都不做） */
+  function restoreDraft() {
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch { d = null; }
+    if (!d || d.v !== 1 || !Array.isArray(d.strokes)) return false;
+    const hasBg = typeof d.bg === 'string' && d.bg.length > 32;
+    if (!d.strokes.length && !hasBg) return false;
+    strokes = cloneStrokes(d.strokes);
+    strokeScale = Number(d.strokeScale) || 1;
+    if (hasBg) setBgImage(d.bg, true);
+    fitStrokesToLogical();
+    toast('已接着上次的草稿（不想留就点两次「清空」）');
+    return true;
+  }
+
   function openSketch() {
     box.hidden = false;
     const prev = { ...logical };
@@ -2640,11 +2705,13 @@ init();
       fitStrokesToLogical();
     }
     syncSize();
+    if (!strokes.length && !bgImage) restoreDraft();   // 内存空就看本地有没有草稿
     requestAnimationFrame(syncSize);
   }
   function closeSketch() {
     finishText(true);
     if (drawing) drawing = null;
+    saveDraftNow();      // 关板即落盘，别等 600ms 的防抖
     box.hidden = true;
   }
   openBtn.addEventListener('click', openSketch);
@@ -2664,6 +2731,8 @@ init();
     insertWidth: (w2x) => insertWidthPx(w2x),
     bg: () => (bgImage && bgBox ? { has: true, x: Math.round(bgBox.x), y: Math.round(bgBox.y), w: Math.round(bgBox.w), h: Math.round(bgBox.h), nat: [bgImage.naturalWidth, bgImage.naturalHeight] } : { has: false }),
     setBg: (url) => setBgImage(url),
+    draft: () => { try { return localStorage.getItem('notebook.sketchDraft') || ''; } catch { return ''; } },
+    saveDraft: () => saveDraftNow(),
     canvasInfo: () => ({ w: logical.w, h: logical.h, scale: viewScale, dpr, px: [canvas.width, canvas.height] }),
   };
   /* 画板里的粘贴：剪贴板里有截图就先当底图（A8），否则粘贴画板内复制过的笔迹 */

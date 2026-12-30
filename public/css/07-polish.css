@@ -1401,3 +1401,36 @@ html.nb-imgfade .markdown-body img[data-img="fail"] {
   opacity: .38;
   pointer-events: none;
 }
+
+/* ---------- 新增浅色主题（护眼绿 / 灰蓝）补齐浅色档局部配色 ----------
+   06-blocks / 03-preview 里这些规则原来只写了 light / paper，
+   新主题会落回深色档那些偏亮的字色和底纹，浅底上对比度不够 */
+html[data-theme="green"] .theme-btn .ico-theme-light,
+html[data-theme="slate"] .theme-btn .ico-theme-light { display: block; }
+
+[data-theme="green"] .badge.b-purple, [data-theme="slate"] .badge.b-purple { color: #5b47c9; }
+[data-theme="green"] .badge.b-blue,   [data-theme="slate"] .badge.b-blue   { color: #2f6dc9; }
+[data-theme="green"] .badge.b-green,  [data-theme="slate"] .badge.b-green  { color: #1d8a5e; }
+[data-theme="green"] .badge.b-orange, [data-theme="slate"] .badge.b-orange { color: #b8722a; }
+[data-theme="green"] .badge.b-red,    [data-theme="slate"] .badge.b-red    { color: #c1494a; }
+
+[data-theme="green"] mark.search-hit, [data-theme="slate"] mark.search-hit { background: rgba(255, 214, 0, .55); }
+[data-theme="green"] mark.search-hit-active, [data-theme="slate"] mark.search-hit-active { background: #ffe03d; color: #141414; }
+
+[data-theme="green"] .diff-add, [data-theme="slate"] .diff-add { background: #e7f6ea; color: #116329; }
+[data-theme="green"] .diff-del, [data-theme="slate"] .diff-del { background: #ffeceb; color: #a40e26; }
+[data-theme="green"] .diff-plus, [data-theme="slate"] .diff-plus { color: #1a7f37; }
+[data-theme="green"] .diff-minus, [data-theme="slate"] .diff-minus { color: #cf222e; }
+
+[data-theme="green"] .callout-info .callout-title, [data-theme="slate"] .callout-info .callout-title,
+[data-theme="green"] .callout-info .callout-icon, [data-theme="slate"] .callout-info .callout-icon { color: #2b6fd4; }
+[data-theme="green"] .callout-tip .callout-title, [data-theme="slate"] .callout-tip .callout-title,
+[data-theme="green"] .callout-tip .callout-icon, [data-theme="slate"] .callout-tip .callout-icon { color: #6250d6; }
+[data-theme="green"] .callout-success .callout-title, [data-theme="slate"] .callout-success .callout-title,
+[data-theme="green"] .callout-success .callout-icon, [data-theme="slate"] .callout-success .callout-icon { color: #1d7d50; }
+[data-theme="green"] .callout-warning .callout-title, [data-theme="slate"] .callout-warning .callout-title,
+[data-theme="green"] .callout-warning .callout-icon, [data-theme="slate"] .callout-warning .callout-icon { color: #9c6a06; }
+[data-theme="green"] .callout-danger .callout-title, [data-theme="slate"] .callout-danger .callout-title,
+[data-theme="green"] .callout-danger .callout-icon, [data-theme="slate"] .callout-danger .callout-icon { color: #b73426; }
+
+[data-theme="green"] .markdown-body mark, [data-theme="slate"] .markdown-body mark { background: rgba(255, 214, 0, .28); }

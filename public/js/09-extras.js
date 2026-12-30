@@ -219,6 +219,8 @@ const SNOW_PALETTE = {
   dark: { flake: '255,255,255', sky: '120,165,230' },
   light: { flake: '126,146,176', sky: '150,196,236' },
   paper: { flake: '255,252,246', sky: '236,222,200' },
+  green: { flake: '255,255,255', sky: '198,224,200' },
+  slate: { flake: '238,244,252', sky: '188,206,228' },
 };
 
 function snowEls() {
