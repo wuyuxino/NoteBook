@@ -1132,6 +1132,95 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
       assert.equal(r.closedByEsc, true, 'Esc 应关闭面板');
     });
 
+    await t.test('导出 PDF（打印媒体）时藏掉界面外壳，只留正文', async () => {
+      await client.send('Emulation.setEmulatedMedia', { media: 'print' });
+      try {
+        const r = await evalJson(client, `(() => {
+          const d = (sel) => { const n = document.querySelector(sel); return n ? getComputedStyle(n).display : 'missing'; };
+          let printSelectors = '';
+          for (const sheet of document.styleSheets) {
+            try {
+              for (const rule of sheet.cssRules) {
+                if (rule.type === CSSRule.MEDIA_RULE && /print/.test(rule.conditionText || '')) {
+                  printSelectors += rule.cssText;
+                }
+              }
+            } catch (e) { /* 跨域样式表读不到就算了 */ }
+          }
+          return {
+            fmtRow: d('#fmt-row'),
+            toolbar: d('.toolbar'),
+            sidebar: d('.sidebar'),
+            symMenu: d('#sym-menu'),
+            preview: d('#preview'),
+            hasCodeHeadRule: printSelectors.includes('.code-head'),
+          };
+        })()`);
+        assert.equal(r.fmtRow, 'none', '打印时格式条不应出现（就是它印在了 PDF 第一页顶上）');
+        assert.equal(r.toolbar, 'none', '打印时标题行不应出现');
+        assert.equal(r.sidebar, 'none', '打印时侧栏不应出现');
+        assert.equal(r.symMenu, 'none', '打印时符号面板不应出现');
+        assert.notEqual(r.preview, 'none', '打印时正文必须可见');
+        assert.equal(r.hasCodeHeadRule, true, '打印时代码块顶部那条「运行/源码/复制」也要藏（靠 .code-head 的 print 规则）');
+      } finally {
+        await client.send('Emulation.setEmulatedMedia', { media: '' });
+      }
+      const back = await evalJson(client, `getComputedStyle(document.getElementById('fmt-row')).display`);
+      assert.notEqual(back, 'none', '取消打印模拟后格式条应恢复显示');
+    });
+
+    await t.test('导出 PDF 前把 HTML 块整段铺开：量打印宽度下的真实高度，超高就等比缩到一页内', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const target = state.notes.find((n) => /冒烟笔记/.test(n.id));
+        if (target && state.currentId !== target.id) await openNote(target.id);
+        const ed = el.editor;
+        const backup = ed.value;
+        const fence = String.fromCharCode(96, 96, 96);
+        ed.value = '# 打印测试\\n\\n' + fence + 'html\\n<div style="height:1200px;background:#eee">很高的一块</div>\\n' + fence + '\\n';
+        markEdited();
+        renderPreview(true);
+        await wait(800);
+
+        const frame = el.preview.querySelector('.html-frame');
+        const wrap = frame.parentElement;
+        const before = { w: frame.style.width, h: frame.style.height, wrapH: wrap.style.height };
+        const scrollBefore = frame.contentDocument.documentElement.scrollHeight > frame.clientHeight + 2;
+
+        preparePrintFrames();
+        await wait(60);
+        const contentH = Math.max(
+          frame.contentDocument.body.scrollHeight,
+          frame.contentDocument.documentElement.scrollHeight,
+        );
+        const after = {
+          w: frame.style.width,
+          h: parseFloat(frame.style.height),
+          transform: frame.style.transform,
+          wrapH: parseFloat(wrap.style.height) || 0,
+          overflow: wrap.style.overflow,
+          scrollable: frame.contentDocument.documentElement.scrollHeight > frame.clientHeight + 2,
+        };
+        restorePrintFrames();
+        await wait(60);
+        const restored = { w: frame.style.width, h: frame.style.height, transform: frame.style.transform };
+
+        ed.value = backup;
+        markEdited();
+        renderPreview(true);
+        await wait(200);
+        return { before, scrollBefore, contentH, after, restored };
+      })()`);
+      assert.ok(r.after.h >= r.contentH,
+        `iframe 高度要盖住内容（内容 ${r.contentH}px，实际 ${r.after.h}px），否则 PDF 里还是滚动条`);
+      assert.equal(r.after.scrollable, false, '铺开之后 iframe 内部不应再有滚动条');
+      assert.ok(/scale\(0\./.test(r.after.transform), `超高内容应等比缩小，实际 transform=${r.after.transform}`);
+      assert.ok(r.after.wrapH > 0 && r.after.overflow === 'hidden', '外层容器要按缩放后的高度收口，不能留一大块空白');
+      assert.strictEqual(r.after.w, r.before.w, '宽度应保持原样（100% 跟版面走，不写死像素）');
+      assert.strictEqual(r.restored.h, r.before.h, '打印结束要还原 iframe 原本的内联高度');
+      assert.strictEqual(r.restored.w, r.before.w, '打印结束要还原 iframe 原本的内联宽度');
+    });
+
     await t.test('字号：正文档位改 CSS 变量 + 界面档位挂 data-ui（可持久化）', async () => {
       const r = await evalJson(client, `(async () => {
         const wait = (ms) => new Promise((res) => setTimeout(res, ms));

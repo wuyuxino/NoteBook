@@ -947,6 +947,9 @@ function fitHtmlFrame(frame) {
     doc.documentElement ? doc.documentElement.scrollHeight : 0,
   );
 
+  // SVG 按 viewBox 比例估的高度，只当作下限：图下面还挂着说明文字 / 图例时，
+  // 只按 viewBox 算会把整块压矮，结果就是块里出现内部滚动条（导出的 PDF 里更是直接看不全）
+  let svgTarget = 0;
   const svg = doc.querySelector('svg[viewBox]');
   const width = Math.round(frame.clientWidth);
   if (svg && width > 0) {
@@ -959,9 +962,7 @@ function fitHtmlFrame(frame) {
         padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
       }
       const avail = Math.max(80, width - padX);
-      const target = Math.round(avail * vb[3] / vb[2]) + Math.round(padY) + 6;
-      setFrameHeight(frame, target);
-      return;
+      svgTarget = Math.round(avail * vb[3] / vb[2]) + Math.round(padY) + 6;
     }
   }
 
@@ -975,12 +976,16 @@ function fitHtmlFrame(frame) {
   frame.style.minHeight = keepMin;
   if (h <= 8) {
     // 内容按 100% / 100vh 撑满（或还没加载完），0 高度下量不到东西：给个基准高度
+    if (svgTarget) {
+      setFrameHeight(frame, svgTarget);
+      return;
+    }
     const restore = (keep && keep !== '0px') ? keep : '300px';
     frame.style.height = restore;
     fittedFrames.set(frame, parseInt(restore, 10) || 300);
     return;
   }
-  setFrameHeight(frame, h + 6);
+  setFrameHeight(frame, Math.max(h + 6, svgTarget));
 }
 
 // 已挂过监听 / 已标记过的节点用 WeakSet 记，不写进 DOM 属性：

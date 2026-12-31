@@ -1743,3 +1743,50 @@ html[data-theme="slate"] .theme-btn .ico-theme-light { display: block; }
 }
 .modal-shortcuts .sc-row span { font-size: 12.5px; color: var(--text-dim); line-height: 1.45; }
 .modal-shortcuts .modal-actions { margin-top: 10px; flex: 0 0 auto; }
+
+/* v11：导出 PDF（走打印）时把界面外壳藏干净——之前只藏了 .toolbar，
+   顶栏拆成两行后新增的 #fmt-row 格式条漏在外面，第一页顶上直接印出一排按钮 */
+@media print {
+  /* A4 竖版、12mm 页边：正文可用宽约 704px、高约 1032px（96dpi CSS px） */
+  @page { size: A4; margin: 12mm; }
+
+  #fmt-row,
+  .fmt-row,
+  .fmt-bar,
+  .mode-switch,
+  #sym-menu,
+  .sym-menu,
+  .sel-bar,
+  .sketch,
+  .sketch-bar,
+  .lightbox,
+  .modal-mask,
+  .drop-hint,
+  .resize-handle,
+  .split-handle { display: none !important; }
+
+  /* 正文顶到页边，不留原来标题行 + 格式条 92px 的位置 */
+  .workspace { padding: 0 !important; margin: 0 !important; }
+  .editor-area,
+  .pane-preview,
+  .markdown-body { padding: 0 !important; margin: 0 !important; }
+
+  /* 代码块 / HTML 块里的「运行 源码 复制」那一条在纸上没有意义，且会把长内容裁掉 */
+  .code-block .code-head,
+  .html-block .code-head,
+  .html-table-block .code-head { display: none !important; }
+  /* 注意：这里不能给 .html-frame 加 height:auto !important——
+     导出前 JS 会按打印宽度把 iframe 实measure 出来的高度写成内联 px，!important 会盖掉它 */
+  .code-block pre,
+  .html-block .html-src { max-height: none !important; overflow: visible !important; }
+}
+
+/* v11.1：打印时别让 HTML 大块被分页切成两半（iframe 一旦跨页只会被截断） */
+@media print {
+  .html-block,
+  .html-table-block,
+  .code-block {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

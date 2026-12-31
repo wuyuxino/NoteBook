@@ -2820,3 +2820,81 @@ init();
     }
   }, true);
 })();
+
+/* ---------- 导出 PDF：把带滚动条的 HTML 块整段铺开 ----------
+ * 屏幕上是「高度自适应」的 iframe，但打印时页面变窄（A4 可打印宽度约 700–720 CSS px），
+ * 内容重新排版后变高，于是 PDF 里那块出现滚动条、下半截被切掉。
+ * 做法：打印前按打印宽度量一遍真实内容高，把高度写死成内联 px（留 4% + 10px 余量，
+ * 免得打印机实际宽度比预想的再窄一点又冒滚动条）；
+ * 超过一页（约 1000px，A4 + 12mm 页边）就等比缩小到一页以内——iframe 在浏览器打印里不会跨页，
+ * 高度超过一页只能被截断，所以宁可缩小也要让内容整块可见。 */
+const PRINT_MEASURE_WIDTH = 700;   // 量高用的宽度：比实际打印宽度略窄，宁多给点高度
+const PRINT_FRAME_MAX = 1000;
+let printFrameRestore = [];
+
+/** 按打印宽度量 iframe 内容高度（量的时候把高度压到 0，否则量到的永远是自己当前高度） */
+function measureFramePrintHeight(frame) {
+  const doc = frame.contentDocument;
+  if (!doc) return 0;
+  const keepH = frame.style.height;
+  frame.style.height = '0px';
+  // 宽度只在量的时候临时改成打印宽度；量完立刻还原，不改页面横向布局
+  const keepW = frame.style.width;
+  frame.style.width = PRINT_MEASURE_WIDTH + 'px';
+  const h = Math.max(
+    doc.body ? doc.body.scrollHeight : 0,
+    doc.documentElement ? doc.documentElement.scrollHeight : 0,
+  );
+  frame.style.width = keepW;
+  frame.style.height = keepH;
+  return h;
+}
+
+function preparePrintFrames() {
+  restorePrintFrames();
+  if (!el.preview) return;
+  Array.from(el.preview.querySelectorAll('.html-frame')).forEach((frame) => {
+    const wrap = frame.parentElement;
+    const h = measureFramePrintHeight(frame);
+    if (h <= 8) return; // 100% / 100vh 这类内容量不出真高，保持原样
+    printFrameRestore.push({
+      frame,
+      width: frame.style.width,
+      height: frame.style.height,
+      transform: frame.style.transform,
+      origin: frame.style.transformOrigin,
+      wrapHeight: wrap ? wrap.style.height : '',
+      wrapOverflow: wrap ? wrap.style.overflow : '',
+    });
+    const boxH = Math.ceil(h * 1.04) + 10; // 留一点余量，避免打印宽度再窄一点又冒滚动条
+    const scale = boxH > PRINT_FRAME_MAX ? PRINT_FRAME_MAX / boxH : 1;
+    // 高度给足（内容不滚），超高再整体等比缩小，外层容器按缩放后的高度收口
+    frame.style.height = `${boxH}px`;
+    if (scale < 1) {
+      frame.style.transformOrigin = 'top left';
+      frame.style.transform = `scale(${scale})`;
+      if (wrap) {
+        wrap.style.height = `${Math.round(boxH * scale)}px`;
+        wrap.style.overflow = 'hidden';
+      }
+    }
+  });
+}
+
+function restorePrintFrames() {
+  printFrameRestore.forEach((it) => {
+    it.frame.style.width = it.width;
+    it.frame.style.height = it.height;
+    it.frame.style.transform = it.transform;
+    it.frame.style.transformOrigin = it.origin;
+    const wrap = it.frame.parentElement;
+    if (wrap) {
+      wrap.style.height = it.wrapHeight;
+      wrap.style.overflow = it.wrapOverflow;
+    }
+  });
+  printFrameRestore = [];
+}
+
+window.addEventListener('beforeprint', preparePrintFrames);
+window.addEventListener('afterprint', restorePrintFrames);
