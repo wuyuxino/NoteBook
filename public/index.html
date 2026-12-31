@@ -318,6 +318,23 @@
         <button type="button" class="fmt-btn" data-insert="link" title="链接：选中文字后点，光标落到地址上" aria-label="链接">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 13.5a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.5 1.5"/><path d="M13.5 10.5a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5"/></svg>
         </button>
+        <button type="button" class="fmt-btn fmt-letter" data-insert="strike" title="删除线：选中文字后点（~~这样~~）" aria-label="删除线"><span class="fmt-strike">S</span></button>
+        <button type="button" class="fmt-btn" data-insert="mark" title="高亮标记：选中文字后点（==这样==）" aria-label="高亮标记">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 14.8l-3.4 3.4a1.6 1.6 0 0 0 2.3 2.3l3.4-3.4"/><path d="M8 15.9L15.4 8.5a1.8 1.8 0 0 1 2.6 0l1.1 1.1a1.8 1.8 0 0 1 0 2.6L11.7 19"/><path d="M4.5 20.5h7"/></svg>
+        </button>
+
+        <span class="fmt-sep"></span>
+        <button type="button" class="fmt-btn" data-insert="ul" title="无序列表：选中多行后点，逐行加 -" aria-label="无序列表">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M10 6.2h9.4M10 12h9.4M10 17.8h9.4"/><circle cx="5.2" cy="6.2" r="1.5" fill="currentColor" stroke="none"/><circle cx="5.2" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="5.2" cy="17.8" r="1.5" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button type="button" class="fmt-btn fmt-letter" data-insert="ol" title="有序列表：选中多行后点，逐行加 1. 2. 3.（再点一次取消）" aria-label="有序列表"><span class="fmt-ol">1.</span></button>
+        <button type="button" class="fmt-btn" data-insert="checklist" title="任务列表：选中多行后点，逐行加 - [ ]" aria-label="任务列表">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 6.2l1.8 1.8 3-3.4"/><path d="M11.6 6.4h8.6"/><path d="M3.6 15.4l1.8 1.8 3-3.4"/><path d="M11.6 15.6h8.6"/><path d="M11.6 20.4h8.6"/></svg>
+        </button>
+        <button type="button" class="fmt-btn" data-insert="date" title="插入今天日期（按住 Shift 插入时间 15:42）" aria-label="插入日期">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2.2"/><path d="M3.5 9.6h17M8 3.3v3.2M16 3.3v3.2"/><path d="M7.6 13.4h3.1M13.4 13.4h3M7.6 17.2h3.1"/></svg>
+        </button>
+        <button type="button" class="fmt-btn fmt-letter" data-insert="symbols" title="特殊符号：箭头 / 数学 / 单位 / 希腊字母，点一下插到光标处" aria-label="特殊符号" aria-haspopup="true" aria-expanded="false"><span class="fmt-sym">Ω</span></button>
 
         <span class="fmt-sep"></span>
         <button type="button" class="fmt-btn" data-insert="table" title="插入表格" aria-label="插入表格">
@@ -400,6 +417,11 @@
             <path d="M8.6 9.1l5.4 5.4"/>
           </svg>
         </button>
+      </div>
+
+      <div id="sym-menu" class="sym-menu" hidden role="dialog" aria-label="特殊符号">
+        <div id="sym-body"></div>
+        <div class="sym-tip">点一下插到光标处，可连续点；Esc 或点空白处关闭</div>
       </div>
 
       <div id="editor-area" class="editor-area mode-split">

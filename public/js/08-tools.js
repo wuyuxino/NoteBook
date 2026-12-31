@@ -12,7 +12,7 @@ function closeInsertMenu() {}
 
 
 /* 真正执行插入：工具栏按钮和「＋」菜单共用 */
-function runInsert(kind) {
+function runInsert(kind, ev) {
   if (kind === 'image') { el.fileInput.click(); return; }
   if (kind === 'emoji') { openDrawer('emoji'); return; }
   if (kind === 'bold') { wrapSelection('**', '**', '加粗文字'); return; }
@@ -21,6 +21,13 @@ function runInsert(kind) {
   if (kind === 'sup') { wrapSelection('^', '^', '2'); return; }
   if (kind === 'sub') { wrapSelection('~', '~', '2'); return; }
   if (kind === 'link') { insertLink(); return; }
+  if (kind === 'strike') { wrapSelection('~~', '~~', '删除线文字'); return; }
+  if (kind === 'mark') { wrapSelection('==', '==', '高亮文字'); return; }
+  if (kind === 'ul') { applyListPrefix('ul'); return; }
+  if (kind === 'ol') { applyListPrefix('ol'); return; }
+  if (kind === 'checklist') { applyListPrefix('task'); return; }
+  if (kind === 'date') { insertDateTime(!!(ev && ev.shiftKey)); return; }
+  if (kind === 'symbols') { toggleSymbolPanel(); return; }
   if (kind === 'mermaid') {
     const list = MERMAID_TEMPLATES;
     insertSnippet(list[mermaidSeq % list.length]);
@@ -46,7 +53,7 @@ if (fmtRow) {
   fmtRow.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-insert]');
     if (!btn) return;
-    runInsert(btn.dataset.insert);
+    runInsert(btn.dataset.insert, event);
   });
   // 按钮多到放不下时，右端渐隐提示还能横滚（内容够宽时什么都不会出现）
   const syncRowFade = () => {
@@ -229,6 +236,150 @@ function smartEnter() {
 }
 
 /** 用标记包住选中文本（没有选中就插入占位词并选中它） */
+/* ---------- 列表前缀：无序 / 有序 / 任务（支持多行选区与再次点击取消） ---------- */
+
+const LIST_PREFIX_RE = /^(\s*)(?:([-*+])\s+\[[ xX]\]\s+|([-*+])\s+|(\d+)\.\s+)/;
+
+/** 拆出一行的缩进、列表类型、正文 */
+function splitListPrefix(line) {
+  const m = LIST_PREFIX_RE.exec(line);
+  if (!m) {
+    // 普通行也把行首空白当成缩进，加前缀时不能把它挤到前缀后面（嵌套子项靠这个）
+    const ind = /^\s*/.exec(line)[0];
+    return { indent: ind, kind: 'none', body: line.slice(ind.length) };
+  }
+  const kind = m[2] ? 'task' : (m[3] ? 'ul' : 'ol');
+  return { indent: m[1] || '', kind, body: line.slice(m[0].length) };
+}
+
+/**
+ * 给选中的每一行套上列表前缀；全部已经是同一类型时再点一次则去掉。
+ * 有序列表按行序自动 1. 2. 3.，已有缩进保留（嵌套列表不会被拍平）。
+ */
+function applyListPrefix(style) {
+  const ed = el.editor;
+  const s = ed.selectionStart;
+  const e = ed.selectionEnd;
+  if (caretInFence(s)) { toast('代码块里不改列表前缀', true); return; }
+  const value = ed.value;
+  const from = value.lastIndexOf('\n', s - 1) + 1;
+  let to = value.indexOf('\n', e);
+  if (to < 0) to = value.length;
+  const block = value.slice(from, to);
+  const lines = block.split('\n');
+  const allSame = lines.every((line) => splitListPrefix(line).kind === style);
+  const out = lines.map((line, i) => {
+    const p = splitListPrefix(line);
+    if (allSame) return p.indent + p.body;
+    if (style === 'ol') return p.indent + `${i + 1}. ` + p.body;
+    return p.indent + (style === 'task' ? '- [ ] ' : '- ') + p.body;
+  });
+  const next = out.join('\n');
+  if (next === block) return;
+  applyText(value.slice(0, from) + next + value.slice(to), [from, from + next.length]);
+  ed.focus();
+}
+
+/* ---------- 特殊符号面板：箭头 / 数学 / 单位 / 希腊字母 ---------- */
+
+const SYMBOL_GROUPS = [
+  { name: '箭头', list: ['→', '←', '↑', '↓', '↔', '⇒', '⇐', '⇔', '↗', '↘', '↖', '↙', '⟶', '⟵'] },
+  { name: '比较 / 数学', list: ['≠', '≈', '≤', '≥', '≡', '±', '∓', '×', '÷', '∞', '√', '∑', '∫', '∂', '∇', '∈', '∉', '⊂', '⊃', '∪', '∩', '∴', '∵', '∝'] },
+  { name: '单位 / 物理', list: ['°', '℃', '℉', '‰', '′', '″', 'μm', 'mm', 'cm', 'km', 'Ω', 'Δ', 'Hz', 'kHz', 'dB', 'ms', 'GB'] },
+  { name: '希腊字母', list: ['α', 'β', 'γ', 'δ', 'ε', 'ζ', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'π', 'ρ', 'σ', 'τ', 'υ', 'φ', 'χ', 'ψ', 'ω', 'Δ', 'Σ', 'Φ', 'Ψ', 'Ω'] },
+  { name: '常用', list: ['·', '…', '—', '–', '§', '¶', '※', '☆', '★', '✓', '✗', '•', '①', '②', '③', '④', '%'] },
+];
+
+const symMenu = document.getElementById('sym-menu');
+const symBody = document.getElementById('sym-body');
+const symBtn = document.querySelector('#fmt-row [data-insert="symbols"]');
+
+function buildSymbolPanel() {
+  if (!symBody || symBody.dataset.built === '1') return;
+  const frag = document.createDocumentFragment();
+  for (const group of SYMBOL_GROUPS) {
+    const head = document.createElement('div');
+    head.className = 'sym-group';
+    head.textContent = group.name;
+    frag.appendChild(head);
+    const grid = document.createElement('div');
+    grid.className = 'sym-grid';
+    for (const ch of group.list) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sym-cell';
+      b.dataset.sym = ch;
+      b.textContent = ch;
+      grid.appendChild(b);
+    }
+    frag.appendChild(grid);
+  }
+  symBody.appendChild(frag);
+  symBody.dataset.built = '1';
+}
+
+/** 面板挂在 body 上、用 fixed 定位：格式条是横向滚动容器，absolute 会被裁掉 */
+function placeSymbolPanel() {
+  if (!symMenu || !symBtn) return;
+  const r = symBtn.getBoundingClientRect();
+  const mw = symMenu.offsetWidth;
+  const mh = symMenu.offsetHeight;
+  let left = r.left;
+  if (left + mw > window.innerWidth - 8) left = window.innerWidth - mw - 8;
+  if (left < 8) left = 8;
+  let top = r.bottom + 6;
+  if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 6);
+  symMenu.style.left = `${Math.round(left)}px`;
+  symMenu.style.top = `${Math.round(top)}px`;
+}
+
+function closeSymbolPanel() {
+  if (!symMenu || symMenu.hidden) return;
+  symMenu.hidden = true;
+  if (symBtn) symBtn.setAttribute('aria-expanded', 'false');
+}
+
+function toggleSymbolPanel() {
+  if (!symMenu) return;
+  buildSymbolPanel();
+  if (!symMenu.hidden) { closeSymbolPanel(); return; }
+  symMenu.hidden = false;
+  if (symBtn) symBtn.setAttribute('aria-expanded', 'true');
+  placeSymbolPanel();
+}
+
+/** 插入一个符号：不包任何 markdown，就按字面插到光标处（面板保持打开，方便连着点几个） */
+function insertSymbol(ch) {
+  const ed = el.editor;
+  const s = ed.selectionStart;
+  const e = ed.selectionEnd;
+  const value = ed.value;
+  applyText(value.slice(0, s) + ch + value.slice(e), s + ch.length);
+  ed.focus();
+}
+
+if (symMenu && symBody) {
+  // 面板里的按钮按下时拦掉默认行为：否则焦点一跳，编辑器里的选区就没了
+  symMenu.addEventListener('mousedown', (event) => {
+    if (event.target.closest('.sym-cell')) event.preventDefault();
+  });
+  symMenu.addEventListener('click', (event) => {
+    const cell = event.target.closest('.sym-cell');
+    if (!cell) return;
+    insertSymbol(cell.dataset.sym);
+    placeSymbolPanel();
+  });
+  document.addEventListener('click', (event) => {
+    if (symMenu.hidden) return;
+    if (event.target.closest('#sym-menu') || event.target.closest('[data-insert="symbols"]')) return;
+    closeSymbolPanel();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !symMenu.hidden) { closeSymbolPanel(); el.editor.focus(); }
+  });
+  window.addEventListener('resize', () => { if (!symMenu.hidden) placeSymbolPanel(); });
+}
+
 function wrapSelection(before, after, placeholder) {
   const value = el.editor.value;
   const s = el.editor.selectionStart;

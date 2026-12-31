@@ -1664,3 +1664,82 @@ html[data-theme="slate"] .theme-btn .ico-theme-light { display: block; }
 
 /* v7.2：短线回到 10px，避免看着像一颗点 */
 .mode-switch button.active::after { left: 9px; right: 9px; }
+
+/* v8：格式条新增 删除线 / 高亮 / 列表三件套 / 日期 */
+.fmt-row .fmt-strike { text-decoration: line-through; text-decoration-thickness: 1.5px; font-weight: 600; }
+.fmt-row .fmt-btn[data-insert="ol"] text { font-weight: 600; }
+
+/* v8.1：有序列表按钮用 1. 字样，与 B / I / x² 一排的字母按钮同族 */
+.fmt-row .fmt-ol { font-size: 11.5px; font-weight: 600; letter-spacing: .2px; line-height: 1; }
+
+/* v9：特殊符号面板（挂在 body 上、fixed 定位，不受格式条横向滚动裁剪） */
+.sym-menu {
+  position: fixed;
+  z-index: 90;
+  width: 328px;
+  padding: 8px 8px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-side);
+  box-shadow: var(--shadow);
+  animation: ln-pop 140ms var(--ease) both;
+}
+.sym-group {
+  padding: 5px 4px 3px;
+  font-size: 11px;
+  color: var(--text-faint);
+  letter-spacing: .3px;
+}
+.sym-group:first-child { padding-top: 1px; }
+.sym-grid {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 2px;
+}
+.sym-cell {
+  height: 27px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  font-family: "Segoe UI Symbol", "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+.sym-cell:hover { background: var(--bg-hover); color: var(--accent); }
+.sym-cell:active { background: var(--accent-soft); }
+.sym-tip {
+  margin-top: 4px;
+  padding: 4px 4px 0;
+  border-top: 1px solid var(--border-soft);
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.fmt-row .fmt-sym { font-size: 13px; font-weight: 600; }
+
+/* v9.1：符号面板打开时，Ω 按钮自身给个淡底，明确"是谁弹出来的" */
+.fmt-row .fmt-btn[aria-expanded="true"] { background: var(--bg-hover); color: var(--accent); }
+
+/* v10：快捷键面板太窄（继承 .modal-box 的 342px），键名长长的被挤破、说明全折行
+   → 面板放宽到 660px，键名列定宽 196px（最长的「Ctrl + G / Shift + Ctrl + G」也放得下），说明基本一行说完 */
+.modal-shortcuts {
+  width: min(660px, 92vw);
+  max-height: 84vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-shortcuts .modal-title { margin-bottom: 10px; }
+.modal-shortcuts .shortcut-list { overflow-y: auto; margin: 0 -2px; padding: 0 2px; }
+.modal-shortcuts .sc-row { gap: 14px; padding: 6px 2px; }
+.modal-shortcuts .sc-row kbd {
+  flex: 0 0 196px;
+  width: 196px;
+  min-width: 196px;
+  font-size: 11px;
+  letter-spacing: -.1px;
+}
+.modal-shortcuts .sc-row span { font-size: 12.5px; color: var(--text-dim); line-height: 1.45; }
+.modal-shortcuts .modal-actions { margin-top: 10px; flex: 0 0 auto; }

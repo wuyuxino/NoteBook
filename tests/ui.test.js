@@ -386,7 +386,7 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
     await t.test('工具条是等大图标按钮，面包屑指向当前分类且可点回去', async () => {
       const icons = await evalJson(client, `(() => {
         const btns = Array.from(document.querySelectorAll('#fmt-row [data-insert]'));
-        const inline = ['bold', 'italic', 'code', 'sup', 'sub', 'link'];
+        const inline = ['bold', 'italic', 'code', 'sup', 'sub', 'link', 'strike', 'ol', 'symbols'];
         const glyph = ['footnote', 'math', 'mathblock', 'emoji'];
         return btns.map((b) => {
           const r = b.getBoundingClientRect();
@@ -1010,6 +1010,126 @@ test('前端 UI 冒烟测试', { timeout: 180000 }, async (t) => {
         '目录 / 表格 / 公式 / 表情等内容块也应平铺在这一行');
       assert.strictEqual(r.afterBoldRow, '**加粗测试**文字', `点格式条「加粗」应只包住选中的 4 个字，实际：${r.afterBoldRow}`);
       assert.equal(r.plain, false, '普通数字不能被误渲成上下标');
+    });
+
+    await t.test('新增编辑工具：删除线 / 高亮 / 列表三件套 / 插入日期', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const target = state.notes.find((n) => /冒烟笔记/.test(n.id));
+        if (target && state.currentId !== target.id) await openNote(target.id);
+        const ed = el.editor;
+        const backup = ed.value;
+        const put = (v, a, b) => { ed.focus(); ed.value = v; markEdited(); ed.setSelectionRange(a, b); };
+
+        put('hello world', 0, 5);
+        runInsert('strike');
+        await wait(30);
+        const strike = ed.value;
+
+        put('hello world', 0, 5);
+        runInsert('mark');
+        await wait(30);
+        const mark = ed.value;
+
+        put('a\\nb\\nc', 0, 5);
+        runInsert('ul');
+        await wait(30);
+        const ul = ed.value;
+        runInsert('ul');
+        await wait(30);
+        const ulOff = ed.value;
+        runInsert('ol');
+        await wait(30);
+        const ol = ed.value;
+        runInsert('checklist');
+        await wait(30);
+        const task = ed.value;
+
+        // 已有缩进的子项：加前缀时缩进要保住
+        put('  child', 0, 7);
+        runInsert('ul');
+        await wait(30);
+        const nested = ed.value;
+
+        put('x', 1, 1);
+        runInsert('date');
+        await wait(30);
+        const dateOnly = ed.value;
+        put('x', 1, 1);
+        runInsert('date', { shiftKey: true });
+        await wait(30);
+        const dateTime = ed.value;
+
+        const html = inlineMd('==高亮== 和 ~~删除~~', 1);
+        ed.value = backup;
+        markEdited();
+        return { strike, mark, ul, ulOff, ol, task, nested, dateOnly, dateTime,
+                 hasMark: /<mark>/.test(html), hasDel: /<del>/.test(html),
+                 kinds: [...document.querySelectorAll('#fmt-row [data-insert]')].map((b) => b.dataset.insert) };
+      })()`);
+      assert.strictEqual(r.strike, '~~hello~~ world', `删除线应包成 ~~…~~，实际：${r.strike}`);
+      assert.strictEqual(r.mark, '==hello== world', `高亮应包成 ==…==，实际：${r.mark}`);
+      assert.strictEqual(r.ul, '- a\n- b\n- c', `无序列表应逐行加 -，实际：${r.ul}`);
+      assert.strictEqual(r.ulOff, 'a\nb\nc', `再点一次应取消列表，实际：${r.ulOff}`);
+      assert.strictEqual(r.ol, '1. a\n2. b\n3. c', `有序列表应按行序编号，实际：${r.ol}`);
+      assert.strictEqual(r.task, '- [ ] a\n- [ ] b\n- [ ] c', `任务列表应逐行加 - [ ]，实际：${r.task}`);
+      assert.strictEqual(r.nested, '  - child', `已有缩进应保留，实际：${r.nested}`);
+      assert.match(r.dateOnly, /^x\d{4}-\d{2}-\d{2}$/, `日期应插成 YYYY-MM-DD，实际：${r.dateOnly}`);
+      assert.match(r.dateTime, /^x\d{2}:\d{2}$/, `Shift 应插成时间 HH:MM（和 Ctrl+Shift+; 一致），实际：${r.dateTime}`);
+      assert.equal(r.hasMark, true, '预览应把 ==…== 渲成 <mark>');
+      assert.equal(r.hasDel, true, '预览应把 ~~…~~ 渲成 <del>');
+      assert.deepStrictEqual(
+        ['strike', 'mark', 'ul', 'ol', 'checklist', 'date'].filter((k) => !r.kinds.includes(k)), [],
+        `格式条应包含 6 个新按钮，实际 ${r.kinds.join(',')}`,
+      );
+    });
+
+    await t.test('特殊符号面板：分组、点一下插到光标、Esc 关闭', async () => {
+      const r = await evalJson(client, `(async () => {
+        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+        const target = state.notes.find((n) => /冒烟笔记/.test(n.id));
+        if (target && state.currentId !== target.id) await openNote(target.id);
+        const ed = el.editor;
+        const backup = ed.value;
+        ed.focus();
+        ed.value = 'AB';
+        markEdited();
+        ed.setSelectionRange(1, 1);
+
+        const btn = document.querySelector('#fmt-row [data-insert="symbols"]');
+        btn.click();
+        await wait(120);
+        const menu = document.getElementById('sym-menu');
+        const opened = !menu.hidden;
+        const groups = [...menu.querySelectorAll('.sym-group')].map((g) => g.textContent);
+        const cells = menu.querySelectorAll('.sym-cell').length;
+        const rect = menu.getBoundingClientRect();
+        const onScreen = rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth + 1;
+
+        // 点箭头 → 插到光标处，面板不关
+        const arrow = [...menu.querySelectorAll('.sym-cell')].find((c) => c.dataset.sym === '→');
+        arrow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        arrow.click();
+        await wait(60);
+        const afterArrow = ed.value;
+        const stillOpen = !menu.hidden;
+
+        // Esc 关闭
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await wait(60);
+        const closedByEsc = menu.hidden;
+
+        ed.value = backup;
+        markEdited();
+        return { opened, groups, cells, onScreen, afterArrow, stillOpen, closedByEsc };
+      })()`);
+      assert.equal(r.opened, true, '点 Ω 按钮应弹出符号面板');
+      assert.ok(r.groups.includes('箭头') && r.groups.includes('希腊字母'), `面板应分组显示，实际 ${r.groups.join(',')}`);
+      assert.ok(r.cells >= 80, `符号数量应够用，实际 ${r.cells}`);
+      assert.equal(r.onScreen, true, '面板应完整落在窗口内');
+      assert.strictEqual(r.afterArrow, 'A→B', `符号应插到光标处，实际：${r.afterArrow}`);
+      assert.equal(r.stillOpen, true, '点一个符号后面板应保持打开，方便连着点');
+      assert.equal(r.closedByEsc, true, 'Esc 应关闭面板');
     });
 
     await t.test('字号：正文档位改 CSS 变量 + 界面档位挂 data-ui（可持久化）', async () => {
